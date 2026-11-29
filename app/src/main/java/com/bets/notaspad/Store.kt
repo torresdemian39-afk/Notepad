@@ -224,6 +224,10 @@ object Prefs {
         get() = sp.getBoolean("tapGestures", true)
         set(v) { sp.edit().putBoolean("tapGestures", v).apply() }
 
+    var darkUi: Boolean
+        get() = sp.getBoolean("darkUi", false)
+        set(v) { sp.edit().putBoolean("darkUi", v).apply() }
+
     var keepScreenOn: Boolean
         get() = sp.getBoolean("keepOn", true)
         set(v) { sp.edit().putBoolean("keepOn", v).apply() }

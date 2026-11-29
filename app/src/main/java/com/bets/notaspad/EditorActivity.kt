@@ -62,10 +62,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
     private lateinit var selBar: LinearLayout
     private lateinit var selScroll: HorizontalScrollView
     private lateinit var pageLabel: TextView
-    private lateinit var undoBtn: TextView
-    private lateinit var redoBtn: TextView
+    private lateinit var undoBtn: View
+    private lateinit var redoBtn: View
     private lateinit var titleView: TextView
-    private val toolChips = HashMap<Tool, TextView>()
+    private val toolChips = HashMap<Tool, View>()
     private val handler = Handler(Looper.getMainLooper())
     private var fullscreen = false
     private var pngPage = 0
@@ -79,9 +79,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         Store.init(this)
         Prefs.init(this)
+        Ui.applyTheme(this)
+        super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("id")
         val loaded = if (id != null) Store.load(id) else null
         if (loaded == null) {
@@ -93,9 +94,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         if (nb.pages.isEmpty()) nb.pages.add(Page())
         ts.load()
         if (Prefs.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        Ui.styleBars(this)
         buildUi()
         handler.postDelayed(autosave, 30000)
     }
@@ -150,7 +149,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         root.addView(col, FrameLayout.LayoutParams(-1, -1))
 
         val top = bar().apply { setBackgroundColor(Ui.BG); setPadding(dp(8f), dp(6f), dp(8f), dp(2f)) }
-        top.addView(chip("‹ Libretas") { finish() })
+        top.addView(iconButton(this, Icon.BACK, "Libretas") { finish() })
         titleView = TextView(this).apply {
             text = nb.title
             textSize = 17f
@@ -164,36 +163,42 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         }
         top.addView(titleView)
         val actions = bar()
-        undoBtn = chip("↶ Deshacer") { cv.undo() }
-        redoBtn = chip("↷ Rehacer") { cv.redo() }
+        undoBtn = iconButton(this, Icon.UNDO, "Deshacer") { cv.undo() }
+        redoBtn = iconButton(this, Icon.REDO, "Rehacer") { cv.redo() }
         pageLabel = chip("1 / ${nb.pages.size}") { showPages() }
         actions.addView(undoBtn)
         actions.addView(redoBtn)
+        actions.addView(Ui.sep(this))
         actions.addView(pageLabel)
-        actions.addView(chip("+ Hoja") { val c = cv.currentPage(); cv.addPage(c + 1, nb.pages[c]) })
-        actions.addView(chip("Hoja ▾") { pageMenu(cv.currentPage()) })
-        actions.addView(chip("Imagen") { pickImage() })
-        actions.addView(chip("Pegar") { cv.paste() })
-        actions.addView(chip("Exportar") { exportMenu() })
-        actions.addView(chip("Ajustes") { settings() })
-        actions.addView(chip("Pantalla completa") { toggleFullscreen() })
+        actions.addView(iconButton(this, Icon.ADD_PAGE, "Agregar hoja") { val c = cv.currentPage(); cv.addPage(c + 1, nb.pages[c]) })
+        actions.addView(iconButton(this, Icon.PAGE_MENU, "Opciones de hoja (tamaño, tipo, color)") { pageMenu(cv.currentPage()) })
+        actions.addView(iconButton(this, Icon.PAGES, "Ver todas las hojas") { showPages() })
+        actions.addView(Ui.sep(this))
+        actions.addView(iconButton(this, Icon.IMAGE, "Insertar imagen") { pickImage() })
+        actions.addView(iconButton(this, Icon.PASTE, "Pegar") { cv.paste() })
+        actions.addView(iconButton(this, Icon.EXPORT, "Exportar") { exportMenu() })
+        actions.addView(iconButton(this, Icon.MOON, if (Ui.dark) "Modo claro" else "Modo oscuro") { toggleDark() })
+        actions.addView(iconButton(this, Icon.SETTINGS, "Ajustes") { settings() })
+        actions.addView(iconButton(this, Icon.FULLSCREEN, "Pantalla completa") { toggleFullscreen() })
         top.addView(scroller(actions), LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(top)
 
         val tools = bar()
         val labels = listOf(
-            Tool.PEN to "Pluma", Tool.HIGHLIGHTER to "Resaltador", Tool.ERASER to "Borrador",
-            Tool.LASSO to "Lazo", Tool.SHAPE to "Formas", Tool.TEXT to "Texto",
-            Tool.LASER to "Láser", Tool.HAND to "Mano"
+            Triple(Tool.PEN, Icon.PEN, "Pluma"), Triple(Tool.HIGHLIGHTER, Icon.HIGHLIGHTER, "Resaltador"),
+            Triple(Tool.ERASER, Icon.ERASER, "Borrador"), Triple(Tool.LASSO, Icon.LASSO, "Lazo: seleccionar, mover, tamaño"),
+            Triple(Tool.SHAPE, Icon.SHAPES, "Formas"), Triple(Tool.TEXT, Icon.TEXT, "Texto"),
+            Triple(Tool.LASER, Icon.LASER, "Láser"), Triple(Tool.HAND, Icon.HAND, "Mano: desplazar")
         )
-        for ((t, l) in labels) {
-            val c = chip(l) { selectTool(t) }
+        for ((t, ic, l) in labels) {
+            val c = iconButton(this, ic, l) { selectTool(t) }
             toolChips[t] = c
             tools.addView(c)
         }
+        tools.addView(Ui.sep(this))
+        optRow = bar().apply { setPadding(0, 0, dp(8f), 0) }
+        tools.addView(optRow)
         col.addView(scroller(tools))
-        optRow = bar().apply { setPadding(dp(8f), dp(2f), dp(8f), dp(6f)) }
-        col.addView(scroller(optRow))
         col.addView(View(this).apply { setBackgroundColor(Ui.LINE) }, LinearLayout.LayoutParams(-1, dp(1f)))
 
         cv = NoteCanvas(this, nb, ts, this)
@@ -278,9 +283,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
                 })
             }
             Tool.LASSO -> {
-                optRow.addView(Ui.hint(this, "Rodea objetos para seleccionarlos, o toca uno. Arrastra para mover; esquina = tamaño; punto superior = girar."))
                 optRow.addView(chip("Seleccionar todo") { cv.selectAll(cv.currentPage()) })
-                optRow.addView(chip("Pegar") { cv.paste() })
+                optRow.addView(chip("✍ Escritura → texto") { selectedStrokesToText() })
+                optRow.addView(chip("✂ Quitar fondo") { selectedImageEditor() })
+                optRow.addView(Ui.hint(this, "Toca o rodea objetos · arrastra para mover · esquina = tamaño · punto de arriba = girar"))
             }
             Tool.SHAPE -> {
                 for (k in ShapeKind.values()) {
@@ -312,6 +318,24 @@ class EditorActivity : Activity(), NoteCanvas.Host {
             Tool.LASER -> optRow.addView(Ui.hint(this, "Puntero láser: señala sin dejar marca (ideal para presentar)."))
             Tool.HAND -> optRow.addView(Ui.hint(this, "Mano: desplaza la libreta con el stylus. Pellizca con dos dedos para hacer zoom."))
         }
+    }
+
+    private fun selectedStrokesToText() {
+        val strokes = cv.selectedItems().filterIsInstance<StrokeItem>()
+        if (strokes.isEmpty()) { toast("Primero rodea con el Lazo lo que escribiste a mano"); return }
+        convertToText(strokes)
+    }
+
+    private fun selectedImageEditor() {
+        val img = cv.selectedItems().filterIsInstance<ImageItem>().firstOrNull()
+        if (img == null) { toast("Primero toca una imagen con el Lazo"); return }
+        openImageEditor(img)
+    }
+
+    private fun toggleDark() {
+        save()
+        Prefs.darkUi = !Ui.dark
+        recreate()
     }
 
     // ---------- Host del lienzo ----------
@@ -346,12 +370,12 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         val strokes = items.filterIsInstance<StrokeItem>()
         if (strokes.isNotEmpty()) {
             add("Suavizar") { cv.smoothSel() }
-            add("Convertir a texto") { convertToText(strokes) }
+            add("✍ Convertir a texto") { convertToText(strokes) }
         }
         val single = items.singleOrNull()
         if (single is TextItem) add("Editar texto") { showTextDialog(cv.selPage, single, 0f, 0f) }
         if (single is ImageItem) {
-            add("Quitar fondo / recortar") { openImageEditor(single) }
+            add("✂ Quitar fondo / recortar") { openImageEditor(single) }
             if (single.orig != single.file) add("Imagen original") { cv.replaceItem(cv.selPage, single, single.copy(file = single.orig)) }
         }
         add("✕") { cv.clearSelection() }
@@ -413,6 +437,8 @@ class EditorActivity : Activity(), NoteCanvas.Host {
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
         }
         fun refresh() {
             et.typeface = Fonts.typeface(font, bold, italic)
@@ -641,7 +667,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         when (requestCode) {
             REQ_IMAGE -> Thread {
                 val r = try { loadImage(uri) } catch (e: Exception) { null }
-                runOnUiThread { if (r == null) toast("No se pudo abrir la imagen") else cv.addImage(r.first, r.second, r.third) }
+                runOnUiThread {
+                    if (r == null) toast("No se pudo abrir la imagen")
+                    else { selectTool(Tool.LASSO); cv.addImage(r.first, r.second, r.third) }
+                }
             }.start()
             REQ_PDF -> { save(); exportTo(uri) { Exporter.pdf(nb, it) } }
             REQ_PNG -> exportTo(uri) { Exporter.png(nb.pages[pngPage.coerceIn(0, nb.pages.size - 1)], it) }
@@ -775,6 +804,8 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         section("General")
         val cOn = CheckBox(this).apply { text = "Mantener la pantalla encendida"; isChecked = Prefs.keepScreenOn }
         ll.addView(cOn)
+        val cDark = CheckBox(this).apply { text = "Modo oscuro (solo la interfaz; las hojas no cambian)"; isChecked = Ui.dark }
+        ll.addView(cDark)
         val langs = listOf("es", "en", "pt", "fr")
         val sLang = Ui.spinner(this, listOf("Español", "English", "Português", "Français"), max(0, langs.indexOf(Prefs.inkLang)))
         ll.addView(Ui.labeled(this, "Idioma para convertir escritura a texto", sLang))
@@ -792,6 +823,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
                 Prefs.inkLang = langs[sLang.selectedItemPosition.coerceIn(0, langs.size - 1)]
                 if (cOn.isChecked) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (cDark.isChecked != Ui.dark) toggleDark()
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -810,7 +842,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         } else {
             window.decorView.systemUiVisibility = if (fullscreen)
                 (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
-            else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            else (if (Ui.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
         }
     }
 
