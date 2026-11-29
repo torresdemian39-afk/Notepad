@@ -64,12 +64,11 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         Store.init(this)
         Prefs.init(this)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        Ui.applyTheme(this)
+        super.onCreate(savedInstanceState)
+        Ui.styleBars(this)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
         val head = LinearLayout(this).apply {
@@ -81,6 +80,7 @@ class MainActivity : Activity() {
             text = "Mis libretas"; textSize = 30f; setTextColor(Ui.INK)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(iconButton(this, Icon.MOON, if (Ui.dark) "Modo claro" else "Modo oscuro") { Prefs.darkUi = !Ui.dark; recreate() })
         head.addView(Ui.chip(this, "Importar respaldo") { importBackup() })
         head.addView(Ui.chip(this, "+ Nueva libreta") { newNotebook() }.also { Ui.setOn(this, it, true) })
         root.addView(head)
@@ -111,6 +111,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (Prefs.darkUi != Ui.dark) { recreate(); return }
         refresh()
     }
 

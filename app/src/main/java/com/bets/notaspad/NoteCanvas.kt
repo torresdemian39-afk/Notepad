@@ -470,7 +470,7 @@ class NoteCanvas(
     }
 
     private fun fingerCanDraw(): Boolean {
-        if (ts.tool == Tool.TEXT) return true
+        if (ts.tool == Tool.TEXT || ts.tool == Tool.LASSO) return true
         return when (Prefs.stylusMode) {
             0 -> !stylusSeen
             1 -> false

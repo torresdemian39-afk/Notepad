@@ -100,7 +100,7 @@ class ImageEditor(
     item: ImageItem,
     private val onSave: (String, Int, Int) -> Unit
 ) {
-    private val dialog = Dialog(act, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
+    private val dialog = Dialog(act, if (Ui.dark) android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen else android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
     private var work: Bitmap
     private var orig: Bitmap?
     private val undo = ArrayList<Pair<Bitmap, Bitmap?>>()
