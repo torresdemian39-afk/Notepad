@@ -11,14 +11,27 @@ android {
         applicationId = "com.bets.notaspad"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 3
+        versionName = "2.0." + versionCode
+    }
+
+    // Firma fija: así cada APK nuevo se instala encima del anterior sin desinstalar.
+    signingConfigs {
+        create("fija") {
+            storeFile = file("notaspad.jks")
+            storePassword = "notaspad123"
+            keyAlias = "notaspad"
+            keyPassword = "notaspad123"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fija")
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fija")
         }
     }
     compileOptions {

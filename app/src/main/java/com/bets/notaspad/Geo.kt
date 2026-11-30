@@ -64,6 +64,11 @@ object Geo {
             is ShapeItem -> shapeHit(it, x, y, r)
             is ImageItem -> boxHit(it.cx, it.cy, it.w, it.h, it.rot, x, y, r)
             is TextItem -> boxHit(it.cx, it.cy, it.w, Render.textLayout(it).height.toFloat(), it.rot, x, y, r)
+            is StickyItem -> boxHit(it.cx, it.cy, it.w, it.h, it.rot, x, y, r)
+            is TableItem -> boxHit(it.cx, it.cy, it.w, it.h, it.rot, x, y, r)
+            is NodeItem -> boxHit(it.cx, it.cy, it.w, it.h, it.rot, x, y, r)
+            is TapeItem -> distSeg(x, y, it.x0, it.y0, it.x1, it.y1) <= it.width / 2f + r
+            is LinkItem -> distSeg(x, y, it.ex0, it.ey0, it.ex1, it.ey1) <= it.width * 2f + r + 3f
         }
     }
 

@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -53,6 +54,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         const val REQ_PNG = 3
         const val REQ_ZIP = 4
         const val REQ_FONT = 5
+        const val REQ_BRUSH = 6
     }
 
     private lateinit var nb: Notebook
@@ -62,10 +64,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
     private lateinit var selBar: LinearLayout
     private lateinit var selScroll: HorizontalScrollView
     private lateinit var pageLabel: TextView
-    private lateinit var undoBtn: TextView
-    private lateinit var redoBtn: TextView
+    private lateinit var undoBtn: View
+    private lateinit var redoBtn: View
     private lateinit var titleView: TextView
-    private val toolChips = HashMap<Tool, TextView>()
+    private val toolChips = HashMap<Tool, View>()
     private val handler = Handler(Looper.getMainLooper())
     private var fullscreen = false
     private var pngPage = 0
@@ -79,9 +81,11 @@ class EditorActivity : Activity(), NoteCanvas.Host {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         Store.init(this)
         Prefs.init(this)
+        BrushLib.init(this)
+        Ui.applyTheme(this)
+        super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("id")
         val loaded = if (id != null) Store.load(id) else null
         if (loaded == null) {
@@ -93,9 +97,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         if (nb.pages.isEmpty()) nb.pages.add(Page())
         ts.load()
         if (Prefs.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        Ui.styleBars(this)
         buildUi()
         handler.postDelayed(autosave, 30000)
     }
@@ -150,50 +152,60 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         root.addView(col, FrameLayout.LayoutParams(-1, -1))
 
         val top = bar().apply { setBackgroundColor(Ui.BG); setPadding(dp(8f), dp(6f), dp(8f), dp(2f)) }
-        top.addView(chip("‹ Libretas") { finish() })
+        top.addView(iconButton(this, Icon.BACK, "Libretas") { finish() })
         titleView = TextView(this).apply {
             text = nb.title
             textSize = 17f
             setTextColor(Ui.INK)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Typeface.create(Ui.font, Typeface.BOLD)
             maxLines = 1
-            maxWidth = dp(280f)
+            maxWidth = dp(260f)
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(10f), 0, dp(10f), 0)
             setOnClickListener { rename() }
         }
         top.addView(titleView)
         val actions = bar()
-        undoBtn = chip("↶ Deshacer") { cv.undo() }
-        redoBtn = chip("↷ Rehacer") { cv.redo() }
+        undoBtn = iconButton(this, Icon.UNDO, "Deshacer") { cv.undo() }
+        redoBtn = iconButton(this, Icon.REDO, "Rehacer") { cv.redo() }
         pageLabel = chip("1 / ${nb.pages.size}") { showPages() }
         actions.addView(undoBtn)
         actions.addView(redoBtn)
+        actions.addView(Ui.sep(this))
         actions.addView(pageLabel)
-        actions.addView(chip("+ Hoja") { val c = cv.currentPage(); cv.addPage(c + 1, nb.pages[c]) })
-        actions.addView(chip("Hoja ▾") { pageMenu(cv.currentPage()) })
-        actions.addView(chip("Imagen") { pickImage() })
-        actions.addView(chip("Pegar") { cv.paste() })
-        actions.addView(chip("Exportar") { exportMenu() })
-        actions.addView(chip("Ajustes") { settings() })
-        actions.addView(chip("Pantalla completa") { toggleFullscreen() })
+        actions.addView(iconButton(this, Icon.ADD_PAGE, "Agregar hoja") { val c = cv.currentPage(); cv.addPage(c + 1, nb.pages[c]) })
+        actions.addView(iconButton(this, Icon.PAGE_MENU, "Opciones de hoja (tamaño, tipo, color)") { pageMenu(cv.currentPage()) })
+        actions.addView(iconButton(this, Icon.PAGES, "Ver todas las hojas") { showPages() })
+        actions.addView(Ui.sep(this))
+        actions.addView(chip("Insertar ▾") { insertMenu() })
+        actions.addView(chip("Capas") { layersDialog(cv.currentPage()) })
+        actions.addView(iconButton(this, Icon.IMAGE, "Insertar imagen") { pickImage() })
+        actions.addView(iconButton(this, Icon.ROTATE, "Enderezar la hoja") { cv.resetRotation() })
+        actions.addView(iconButton(this, Icon.PASTE, "Pegar") { cv.paste() })
+        actions.addView(iconButton(this, Icon.EXPORT, "Exportar") { exportMenu() })
+        actions.addView(iconButton(this, Icon.MOON, if (Ui.dark) "Modo claro" else "Modo oscuro") { toggleDark() })
+        actions.addView(iconButton(this, Icon.SETTINGS, "Ajustes") { settings() })
+        actions.addView(iconButton(this, Icon.FULLSCREEN, "Pantalla completa") { toggleFullscreen() })
         top.addView(scroller(actions), LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(top)
 
         val tools = bar()
         val labels = listOf(
-            Tool.PEN to "Pluma", Tool.HIGHLIGHTER to "Resaltador", Tool.ERASER to "Borrador",
-            Tool.LASSO to "Lazo", Tool.SHAPE to "Formas", Tool.TEXT to "Texto",
-            Tool.LASER to "Láser", Tool.HAND to "Mano"
+            Triple(Tool.PEN, Icon.PEN, "Pluma"), Triple(Tool.HIGHLIGHTER, Icon.HIGHLIGHTER, "Resaltador"),
+            Triple(Tool.ERASER, Icon.ERASER, "Borrador"), Triple(Tool.LASSO, Icon.LASSO, "Lazo: seleccionar, mover, tamaño"),
+            Triple(Tool.SHAPE, Icon.SHAPES, "Formas"), Triple(Tool.TEXT, Icon.TEXT, "Texto"),
+            Triple(Tool.TAPE, Icon.TAPE, "Cinta decorativa"), Triple(Tool.MAP, Icon.MAP, "Mapa conceptual"),
+            Triple(Tool.LASER, Icon.LASER, "Láser"), Triple(Tool.HAND, Icon.HAND, "Mano: desplazar")
         )
-        for ((t, l) in labels) {
-            val c = chip(l) { selectTool(t) }
+        for ((t, ic, l) in labels) {
+            val c = iconButton(this, ic, l) { selectTool(t) }
             toolChips[t] = c
             tools.addView(c)
         }
+        tools.addView(Ui.sep(this))
+        optRow = bar().apply { setPadding(0, 0, dp(8f), 0) }
+        tools.addView(optRow)
         col.addView(scroller(tools))
-        optRow = bar().apply { setPadding(dp(8f), dp(2f), dp(8f), dp(6f)) }
-        col.addView(scroller(optRow))
         col.addView(View(this).apply { setBackgroundColor(Ui.LINE) }, LinearLayout.LayoutParams(-1, dp(1f)))
 
         cv = NoteCanvas(this, nb, ts, this)
@@ -244,11 +256,17 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         when (ts.tool) {
             Tool.PEN -> {
                 for (b in Brush.values()) {
-                    if (b == Brush.RESALTADOR) continue
+                    if (b == Brush.RESALTADOR || b == Brush.CUSTOM) continue
                     val c = chip(b.label) { ts.brush = b; buildOptions() }
                     Ui.setOn(this, c, ts.brush == b)
                     optRow.addView(c)
                 }
+                for (cb in BrushLib.all()) {
+                    val c = chip(cb.name) { ts.brush = Brush.CUSTOM; ts.customBrush = cb.id; buildOptions() }
+                    Ui.setOn(this, c, ts.brush == Brush.CUSTOM && ts.customBrush == cb.id)
+                    optRow.addView(c)
+                }
+                optRow.addView(iconButton(this, Icon.BRUSH, "Descargar o importar pinceles") { brushManager() })
                 optRow.addView(Ui.sep(this))
                 colorDots(Ui.PEN_COLORS, ts.penColor) { ts.penColor = it }
                 optRow.addView(Ui.sep(this))
@@ -278,9 +296,10 @@ class EditorActivity : Activity(), NoteCanvas.Host {
                 })
             }
             Tool.LASSO -> {
-                optRow.addView(Ui.hint(this, "Rodea objetos para seleccionarlos, o toca uno. Arrastra para mover; esquina = tamaño; punto superior = girar."))
                 optRow.addView(chip("Seleccionar todo") { cv.selectAll(cv.currentPage()) })
-                optRow.addView(chip("Pegar") { cv.paste() })
+                optRow.addView(chip("✍ Escritura → texto") { selectedStrokesToText() })
+                optRow.addView(chip("✂ Quitar fondo") { selectedImageEditor() })
+                optRow.addView(Ui.hint(this, "Toca o rodea objetos · arrastra para mover · esquina = tamaño · punto de arriba = girar"))
             }
             Tool.SHAPE -> {
                 for (k in ShapeKind.values()) {
@@ -309,9 +328,51 @@ class EditorActivity : Activity(), NoteCanvas.Host {
                 colorDots(Ui.PEN_COLORS, ts.textColor) { ts.textColor = it }
                 optRow.addView(chip("Importar fuente") { pickFont() })
             }
+            Tool.TAPE -> {
+                val pats = listOf("Lisa", "Rayas", "Lunares", "Cuadros", "Zigzag")
+                pats.forEachIndexed { i, n ->
+                    val c = chip(n) { ts.tapePattern = i; buildOptions() }
+                    Ui.setOn(this, c, ts.tapePattern == i)
+                    optRow.addView(c)
+                }
+                optRow.addView(Ui.sep(this))
+                colorDots(TAPE_COLORS, ts.tapeColor) { ts.tapeColor = it }
+                optRow.addView(Ui.seek(this, "Ancho", 8f, 60f, ts.tapeWidth, { fmt1(it) }) { ts.tapeWidth = it })
+                optRow.addView(Ui.hint(this, "Arrastra para pegar la cinta"))
+            }
+            Tool.MAP -> {
+                val shapes = listOf("Redondeado", "Elipse", "Rectángulo", "Píldora")
+                shapes.forEachIndexed { i, n ->
+                    val c = chip(n) { ts.nodeShape = i; buildOptions() }
+                    Ui.setOn(this, c, ts.nodeShape == i)
+                    optRow.addView(c)
+                }
+                optRow.addView(Ui.sep(this))
+                colorDots(Ui.PEN_COLORS, ts.nodeColor) { ts.nodeColor = it }
+                optRow.addView(chip("Plantilla") { insertMapTemplate() })
+                optRow.addView(Ui.hint(this, "Toca para crear una idea · arrastra desde una idea para conectar o crear otra"))
+            }
             Tool.LASER -> optRow.addView(Ui.hint(this, "Puntero láser: señala sin dejar marca (ideal para presentar)."))
             Tool.HAND -> optRow.addView(Ui.hint(this, "Mano: desplaza la libreta con el stylus. Pellizca con dos dedos para hacer zoom."))
         }
+    }
+
+    private fun selectedStrokesToText() {
+        val strokes = cv.selectedItems().filterIsInstance<StrokeItem>()
+        if (strokes.isEmpty()) { toast("Primero rodea con el Lazo lo que escribiste a mano"); return }
+        convertToText(strokes)
+    }
+
+    private fun selectedImageEditor() {
+        val img = cv.selectedItems().filterIsInstance<ImageItem>().firstOrNull()
+        if (img == null) { toast("Primero toca una imagen con el Lazo"); return }
+        openImageEditor(img)
+    }
+
+    private fun toggleDark() {
+        save()
+        Prefs.darkUi = !Ui.dark
+        recreate()
     }
 
     // ---------- Host del lienzo ----------
@@ -341,17 +402,19 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         if (items.size > 1 && !(groups.size == 1 && groups[0] != null)) add("Agrupar") { cv.groupSel() }
         if (items.any { it.groupId != null }) add("Desagrupar") { cv.ungroupSel() }
         add("Bloquear") { cv.lockSel() }
+        if ((nb.pages.getOrNull(cv.selPage)?.layers?.size ?: 0) > 1) add("Capa…") { moveToLayerDialog() }
         add("Al frente") { cv.frontSel() }
         add("Al fondo") { cv.backSel() }
         val strokes = items.filterIsInstance<StrokeItem>()
         if (strokes.isNotEmpty()) {
             add("Suavizar") { cv.smoothSel() }
-            add("Convertir a texto") { convertToText(strokes) }
+            add("✍ Convertir a texto") { convertToText(strokes) }
         }
         val single = items.singleOrNull()
         if (single is TextItem) add("Editar texto") { showTextDialog(cv.selPage, single, 0f, 0f) }
+        if (single is StickyItem || single is TableItem || single is NodeItem) add("Editar") { editItem(cv.selPage, single!!) }
         if (single is ImageItem) {
-            add("Quitar fondo / recortar") { openImageEditor(single) }
+            add("✂ Quitar fondo / recortar") { openImageEditor(single) }
             if (single.orig != single.file) add("Imagen original") { cv.replaceItem(cv.selPage, single, single.copy(file = single.orig)) }
         }
         add("✕") { cv.clearSelection() }
@@ -374,6 +437,371 @@ class EditorActivity : Activity(), NoteCanvas.Host {
     }
 
     override fun message(text: String) = toast(text)
+
+    override fun editItem(pageIndex: Int, item: Item) {
+        when (item) {
+            is StickyItem -> stickyDialog(pageIndex, item)
+            is NodeItem -> nodeDialog(pageIndex, item, null, 0f, 0f, null)
+            is TableItem -> tableDialog(pageIndex, item)
+            is TextItem -> showTextDialog(pageIndex, item, 0f, 0f)
+            else -> {}
+        }
+    }
+
+    override fun mapTap(pageIndex: Int, node: NodeItem?, x: Float, y: Float) {
+        if (node != null) nodeDialog(pageIndex, node, null, 0f, 0f, null)
+        else nodeDialog(pageIndex, null, null, x, y, null)
+    }
+
+    override fun mapLinkNew(pageIndex: Int, from: NodeItem, x: Float, y: Float) {
+        nodeDialog(pageIndex, null, null, x, y, from.id)
+    }
+
+    // ---------- Insertar ----------
+
+    private val TAPE_COLORS = listOf(
+        Color.rgb(255, 150, 170), Color.rgb(140, 200, 255), Color.rgb(255, 215, 90), Color.rgb(150, 220, 160),
+        Color.rgb(200, 160, 255), Color.rgb(255, 170, 110), Color.rgb(90, 90, 100)
+    )
+    private val STICKY_COLORS = listOf(
+        Color.rgb(255, 238, 120), Color.rgb(255, 190, 210), Color.rgb(170, 225, 255), Color.rgb(185, 240, 170),
+        Color.rgb(255, 205, 150), Color.rgb(215, 195, 255), Color.WHITE
+    )
+
+    private fun insertMenu() {
+        val opts = arrayOf("Imagen", "Tabla…", "Nota adhesiva", "Mapa conceptual (plantilla)", "Idea suelta (mapa)", "Cinta decorativa", "Forma")
+        AlertDialog.Builder(this).setTitle("Insertar").setItems(opts) { _, w ->
+            when (w) {
+                0 -> pickImage()
+                1 -> newTableDialog()
+                2 -> {
+                    selectTool(Tool.LASSO)
+                    cv.insertCentered(listOf(StickyItem(newId(), null, false, "", STICKY_COLORS[0], Color.rgb(40, 40, 40), "casual", 14f, 0f, 0f, 150f, 150f, -2f)))
+                    val st = cv.selectedItems().firstOrNull()
+                    if (st is StickyItem) stickyDialog(cv.selPage, st)
+                }
+                3 -> insertMapTemplate()
+                4 -> { selectTool(Tool.MAP); toast("Toca la hoja para crear una idea") }
+                5 -> { selectTool(Tool.TAPE); toast("Arrastra sobre la hoja para pegar la cinta") }
+                6 -> selectTool(Tool.SHAPE)
+            }
+        }.show()
+    }
+
+    private fun insertMapTemplate() {
+        selectTool(Tool.LASSO)
+        val center = cv.makeNode("Idea central", 0f, 0f).let { it.copy(w = it.w * 1.25f, h = it.h * 1.2f, size = 15f) }
+        val items = ArrayList<Item>()
+        items.add(center)
+        val labels = listOf("Idea 1", "Idea 2", "Idea 3", "Idea 4")
+        val pos = listOf(floatArrayOf(-170f, -95f), floatArrayOf(170f, -95f), floatArrayOf(-170f, 95f), floatArrayOf(170f, 95f))
+        for (i in labels.indices) {
+            val n = cv.makeNode(labels[i], pos[i][0], pos[i][1])
+            items.add(n)
+            items.add(LinkItem(newId(), null, false, center.id, n.id, Color.rgb(90, 95, 105), 1.6f, true))
+        }
+        cv.insertCentered(items)
+        toast("Usa la herramienta Mapa para editar ideas y conectar nuevas")
+    }
+
+    private fun newTableDialog() {
+        var rows = 4
+        var cols = 3
+        val ll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22f), dp(8f), dp(22f), 0) }
+        ll.addView(Ui.lseek(this, "Filas", 4 * 5, { "${max(1, it / 5)}" }) { rows = max(1, it / 5) })
+        ll.addView(Ui.lseek(this, "Columnas", 3 * 5, { "${max(1, it / 5)}" }) { cols = max(1, it / 5) })
+        val hd = CheckBox(this).apply { text = "Primera fila como encabezado"; isChecked = true }
+        ll.addView(hd)
+        AlertDialog.Builder(this).setTitle("Nueva tabla").setView(ll)
+            .setPositiveButton("Crear") { _, _ ->
+                val cw = 90f
+                val rh = 28f
+                val t = TableItem(
+                    newId(), null, false, rows, cols, List(rows * cols) { "" }, hd.isChecked,
+                    Color.rgb(90, 95, 105), Color.argb(45, 47, 107, 255), Color.rgb(25, 25, 28), 11f,
+                    0f, 0f, cw * cols, rh * rows, 0f
+                )
+                selectTool(Tool.LASSO)
+                cv.insertCentered(listOf(t))
+                val ins = cv.selectedItems().firstOrNull()
+                if (ins is TableItem) tableDialog(cv.selPage, ins)
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun tableDialog(pi: Int, old: TableItem) {
+        var rows = old.rows
+        var cols = old.cols
+        var cells = old.cells.toMutableList()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(8f), dp(16f), 0) }
+        val gridBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val edits = ArrayList<EditText>()
+        fun collect() {
+            if (edits.size == rows * cols) cells = edits.map { it.text.toString() }.toMutableList()
+        }
+        fun build() {
+            gridBox.removeAllViews()
+            edits.clear()
+            for (r in 0 until rows) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (c in 0 until cols) {
+                    val et = EditText(this).apply {
+                        setText(cells.getOrElse(r * cols + c) { "" })
+                        textSize = 14f
+                        minWidth = dp(110f)
+                        if (old.header && r == 0) setTypeface(typeface, Typeface.BOLD)
+                    }
+                    edits.add(et)
+                    row.addView(et, LinearLayout.LayoutParams(dp(120f), -2))
+                }
+                gridBox.addView(row)
+            }
+        }
+        fun resize(nr: Int, nc: Int) {
+            collect()
+            val next = MutableList(nr * nc) { i -> val r = i / nc; val c = i % nc; if (r < rows && c < cols) cells.getOrElse(r * cols + c) { "" } else "" }
+            rows = nr; cols = nc; cells = next
+            build()
+        }
+        build()
+        val ctrl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        ctrl.addView(chip("+ Fila") { resize(rows + 1, cols) })
+        ctrl.addView(chip("− Fila") { if (rows > 1) resize(rows - 1, cols) })
+        ctrl.addView(chip("+ Columna") { resize(rows, cols + 1) })
+        ctrl.addView(chip("− Columna") { if (cols > 1) resize(rows, cols - 1) })
+        root.addView(scroller(ctrl))
+        root.addView(HorizontalScrollView(this).apply { addView(gridBox) })
+        AlertDialog.Builder(this).setTitle("Editar tabla")
+            .setView(ScrollView(this).apply { addView(root) })
+            .setPositiveButton("Listo") { _, _ ->
+                collect()
+                val cw = old.w / old.cols
+                val rh = old.h / old.rows
+                val n = old.copy(rows = rows, cols = cols, cells = cells.toList(), w = cw * cols, h = rh * rows)
+                cv.replaceItem(pi, old, n)
+            }
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Eliminar") { _, _ -> cv.removeItem(pi, old.id) }
+            .show()
+    }
+
+    private fun stickyDialog(pi: Int, old: StickyItem) {
+        var color = old.color
+        val ll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(8f), dp(20f), 0) }
+        val et = EditText(this).apply {
+            setText(old.text); minLines = 4; gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            typeface = Fonts.typeface(old.font, false, false); textSize = 18f
+            setBackgroundColor(color); setTextColor(old.textColor); setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun colors() {
+            row.removeAllViews()
+            for (c in STICKY_COLORS) {
+                val d = ColorDot(this, c, Ui.sameRgb(c, color))
+                d.setOnClickListener { color = c; et.setBackgroundColor(c); colors() }
+                row.addView(d)
+            }
+        }
+        colors()
+        ll.addView(et, LinearLayout.LayoutParams(-1, -2))
+        ll.addView(HorizontalScrollView(this).apply { addView(row) })
+        val d = AlertDialog.Builder(this).setTitle("Nota adhesiva")
+            .setView(ScrollView(this).apply { addView(ll) })
+            .setPositiveButton("Listo") { _, _ -> cv.replaceItem(pi, old, old.copy(text = et.text.toString(), color = color)) }
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Eliminar") { _, _ -> cv.removeItem(pi, old.id) }
+            .show()
+        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        et.requestFocus()
+    }
+
+    /** Crea o edita una idea del mapa conceptual. */
+    private fun nodeDialog(pi: Int, old: NodeItem?, unused: Any?, x: Float, y: Float, linkFrom: String?) {
+        val et = EditText(this).apply {
+            setText(old?.text ?: ""); textSize = 18f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            hint = "Escribe la idea"
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(20f), dp(8f), dp(20f), 0); addView(et) }
+        val b = AlertDialog.Builder(this).setTitle(if (old == null) "Nueva idea" else "Editar idea").setView(box)
+            .setPositiveButton("Listo") { _, _ ->
+                val text = et.text.toString().trim()
+                if (text.isEmpty()) return@setPositiveButton
+                if (old != null) {
+                    val fresh = cv.makeNode(text, old.cx, old.cy)
+                    cv.replaceItem(pi, old, old.copy(text = text, w = max(old.w, fresh.w), h = max(old.h, fresh.h)))
+                } else {
+                    cv.addNode(pi, cv.makeNode(text, x, y), linkFrom)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+        if (old != null) b.setNeutralButton("Eliminar") { _, _ -> cv.removeItem(pi, old.id) }
+        val d = b.show()
+        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        et.requestFocus()
+    }
+
+    // ---------- Capas ----------
+
+    private fun layersDialog(pi: Int) {
+        if (pi !in nb.pages.indices) return
+        val page = nb.pages[pi]
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(8f), dp(16f), 0) }
+        fun render() {
+            list.removeAllViews()
+            for (idx in page.layers.indices.reversed()) {
+                val l = page.layers[idx]
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(6f), dp(4f), dp(6f), dp(4f))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10f).toFloat()
+                        setColor(if (l.id == page.activeLayer) Color.argb(40, Color.red(Ui.ACCENT), Color.green(Ui.ACCENT), Color.blue(Ui.ACCENT)) else Color.TRANSPARENT)
+                    }
+                }
+                val count = page.items.count { page.layerIdOf(it) == l.id }
+                val name = TextView(this).apply {
+                    text = "${l.name}  ·  $count"; textSize = 15f; setTextColor(Ui.INK); typeface = Ui.font
+                    setPadding(dp(8f), dp(10f), dp(8f), dp(10f))
+                    setOnClickListener { page.activeLayer = l.id; render(); toast("Capa activa: ${l.name}") }
+                }
+                row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(chip(if (l.visible) "Visible" else "Oculta") { l.visible = !l.visible; cv.layersChanged(pi); render() })
+                row.addView(chip(if (l.locked) "Bloqueada" else "Libre") { l.locked = !l.locked; cv.layersChanged(pi); render() })
+                row.addView(chip("${(l.opacity * 100).roundToInt()}%") {
+                    val steps = listOf(1f, 0.75f, 0.5f, 0.25f)
+                    val i = steps.indexOfFirst { kotlin.math.abs(it - l.opacity) < 0.01f }
+                    l.opacity = steps[(i + 1) % steps.size]
+                    cv.layersChanged(pi); render()
+                })
+                row.addView(chip("⋯") {
+                    val opts = arrayOf("Renombrar", "Subir", "Bajar", "Duplicar", "Eliminar")
+                    AlertDialog.Builder(this).setTitle(l.name).setItems(opts) { _, w ->
+                        when (w) {
+                            0 -> {
+                                val et = EditText(this).apply { setText(l.name); isSingleLine = true }
+                                AlertDialog.Builder(this).setTitle("Nombre de la capa").setView(FrameLayout(this).apply { setPadding(dp(20f), 0, dp(20f), 0); addView(et) })
+                                    .setPositiveButton("Guardar") { _, _ -> l.name = et.text.toString().ifBlank { l.name }; nb.modified = true; render() }
+                                    .setNegativeButton("Cancelar", null).show()
+                            }
+                            1 -> if (idx < page.layers.size - 1) { page.layers.removeAt(idx); page.layers.add(idx + 1, l); cv.layersChanged(pi); render() }
+                            2 -> if (idx > 0) { page.layers.removeAt(idx); page.layers.add(idx - 1, l); cv.layersChanged(pi); render() }
+                            3 -> {
+                                val nl = Layer(newId(), l.name + " copia", l.visible, false, l.opacity)
+                                page.layers.add(idx + 1, nl)
+                                val copies = page.items.filter { page.layerIdOf(it) == l.id }.map { it.withId(newId()).withLayer(nl.id) }.filter { it !is LinkItem }
+                                cv.putAll(pi, copies)
+                                cv.layersChanged(pi); render()
+                            }
+                            4 -> {
+                                if (page.layers.size <= 1) { toast("La hoja necesita al menos una capa"); return@setItems }
+                                confirm("¿Eliminar la capa «${l.name}» y su contenido?") {
+                                    cv.removeLayerItems(pi, l.id)
+                                    page.layers.remove(l)
+                                    if (page.activeLayer == l.id) page.activeLayer = page.layers.last().id
+                                    cv.layersChanged(pi); render()
+                                }
+                            }
+                        }
+                    }.show()
+                })
+                list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4f) })
+            }
+        }
+        render()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(Ui.hint(this, "Toca una capa para dibujar en ella. Las de arriba se ven encima.").apply { setPadding(dp(24f), dp(8f), dp(24f), 0) })
+        root.addView(list)
+        AlertDialog.Builder(this).setTitle("Capas · hoja ${pi + 1}")
+            .setView(ScrollView(this).apply { addView(root) })
+            .setPositiveButton("Listo", null)
+            .setNeutralButton("+ Nueva capa") { _, _ ->
+                val nl = Layer(newId(), "Capa ${page.layers.size + 1}")
+                page.layers.add(nl)
+                page.activeLayer = nl.id
+                cv.layersChanged(pi)
+                layersDialog(pi)
+            }
+            .show()
+    }
+
+    private fun moveToLayerDialog() {
+        val pi = cv.selPage
+        if (pi !in nb.pages.indices) return
+        val page = nb.pages[pi]
+        val names = page.layers.reversed().map { it.name }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Mover a la capa").setItems(names) { _, w ->
+            cv.moveSelToLayer(page.layers.reversed()[w].id)
+        }.show()
+    }
+
+    // ---------- Pinceles ----------
+
+    private fun brushManager() {
+        val ll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20f), dp(8f), dp(20f), 0) }
+        ll.addView(Ui.hint(this, "Puedes descargar un pincel con un enlace directo a una imagen PNG/JPG (el sello del pincel) o a un archivo .json de NotasPad. Los pinceles de Photoshop (.abr) no son compatibles.").apply { setPadding(0, 0, 0, dp(10f)) })
+        val user = BrushLib.user()
+        if (user.isEmpty()) ll.addView(Ui.hint(this, "Aún no has agregado pinceles.").apply { setPadding(0, 0, 0, dp(8f)) })
+        var dlg: AlertDialog? = null
+        for (b in user) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = b.name; textSize = 15f; setTextColor(Ui.INK) }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(chip("Eliminar") {
+                BrushLib.delete(b.id)
+                if (ts.customBrush == b.id) { ts.brush = Brush.PLUMA; ts.customBrush = null }
+                dlg?.dismiss(); buildOptions(); brushManager()
+            })
+            ll.addView(row)
+        }
+        dlg = AlertDialog.Builder(this).setTitle("Pinceles")
+            .setView(ScrollView(this).apply { addView(ll) })
+            .setPositiveButton("Descargar (URL)") { _, _ -> downloadBrushDialog() }
+            .setNeutralButton("Importar archivo") { _, _ ->
+                val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                try { startActivityForResult(i, REQ_BRUSH) } catch (e: Exception) { toast("No hay explorador de archivos") }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun downloadBrushDialog() {
+        val et = EditText(this).apply { hint = "https://…/pincel.png"; isSingleLine = true; inputType = InputType.TYPE_TEXT_VARIATION_URI }
+        AlertDialog.Builder(this).setTitle("Descargar pincel")
+            .setView(FrameLayout(this).apply { setPadding(dp(20f), dp(8f), dp(20f), 0); addView(et) })
+            .setPositiveButton("Descargar") { _, _ ->
+                val url = et.text.toString().trim()
+                if (!url.startsWith("http")) { toast("Escribe un enlace que empiece con https://"); return@setPositiveButton }
+                val wait = AlertDialog.Builder(this).setMessage("Descargando pincel…").setCancelable(false).show()
+                BrushLib.download(url) { b, err ->
+                    wait.dismiss()
+                    if (b == null) toast(err ?: "No se pudo descargar")
+                    else { ts.brush = Brush.CUSTOM; ts.customBrush = b.id; selectTool(Tool.PEN); toast("Pincel «${b.name}» instalado") }
+                }
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun importBrush(uri: Uri) {
+        try {
+            var name = "Pincel"
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+            }
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            Thread {
+                val res = try { Pair(BrushLib.installBytes(bytes, name), null) } catch (e: Exception) { Pair(null, e.message) }
+                runOnUiThread {
+                    val b = res.first
+                    if (b == null) toast(res.second ?: "Archivo no válido")
+                    else { ts.brush = Brush.CUSTOM; ts.customBrush = b.id; selectTool(Tool.PEN); toast("Pincel «${b.name}» instalado") }
+                }
+            }.start()
+        } catch (e: Exception) {
+            toast("No se pudo importar el pincel")
+        }
+    }
 
     // ---------- Texto ----------
 
@@ -413,6 +841,8 @@ class EditorActivity : Activity(), NoteCanvas.Host {
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
         }
         fun refresh() {
             et.typeface = Fonts.typeface(font, bold, italic)
@@ -641,12 +1071,16 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         when (requestCode) {
             REQ_IMAGE -> Thread {
                 val r = try { loadImage(uri) } catch (e: Exception) { null }
-                runOnUiThread { if (r == null) toast("No se pudo abrir la imagen") else cv.addImage(r.first, r.second, r.third) }
+                runOnUiThread {
+                    if (r == null) toast("No se pudo abrir la imagen")
+                    else { selectTool(Tool.LASSO); cv.addImage(r.first, r.second, r.third) }
+                }
             }.start()
             REQ_PDF -> { save(); exportTo(uri) { Exporter.pdf(nb, it) } }
             REQ_PNG -> exportTo(uri) { Exporter.png(nb.pages[pngPage.coerceIn(0, nb.pages.size - 1)], it) }
             REQ_ZIP -> { save(); exportTo(uri) { Exporter.backup(nb, it) } }
             REQ_FONT -> importFont(uri)
+            REQ_BRUSH -> importBrush(uri)
         }
     }
 
@@ -770,11 +1204,36 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         ll.addView(Ui.lseek(this, "Suavizado del trazo", smooth, { "$it" }) { smooth = it })
         val cHold = CheckBox(this).apply { text = "Dibujar y mantener para crear figuras perfectas"; isChecked = Prefs.holdShape }
         val cTap = CheckBox(this).apply { text = "Toque con 2 dedos = deshacer · 3 dedos = rehacer"; isChecked = Prefs.tapGestures }
+        val cRot = CheckBox(this).apply { text = "Girar la hoja libremente con dos dedos"; isChecked = Prefs.rotateGesture }
         ll.addView(cHold)
         ll.addView(cTap)
+        ll.addView(cRot)
+        section("Apariencia")
+        var uiFont = Prefs.uiFont
+        var accent = Prefs.accent
+        var btn = Prefs.buttonColor
+        lateinit var fontChip: TextView
+        fontChip = chip("Fuente de la interfaz: " + Fonts.name(uiFont)) {
+            chooseFont { k -> uiFont = k; fontChip.text = "Fuente de la interfaz: " + Fonts.name(k); fontChip.typeface = Fonts.typeface(k, false, false) }
+        }
+        ll.addView(fontChip)
+        val colorsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        lateinit var accChip: TextView
+        accChip = chip("Color de acento") { pickColor(this, accent) { c -> accent = c; accChip.setTextColor(c) } }
+        accChip.setTextColor(accent)
+        lateinit var btnChip: TextView
+        btnChip = chip(if (btn == 0) "Botones: automático" else "Color de botones") {
+            pickColor(this, if (btn == 0) Color.WHITE else btn) { c -> btn = c; btnChip.text = "Color de botones"; btnChip.setBackgroundColor(c) }
+        }
+        colorsRow.addView(accChip)
+        colorsRow.addView(btnChip)
+        colorsRow.addView(chip("Restablecer") { uiFont = "sans-serif"; accent = Color.rgb(47, 107, 255); btn = 0; fontChip.text = "Fuente de la interfaz: Sans"; btnChip.text = "Botones: automático"; accChip.setTextColor(accent) })
+        ll.addView(scroller(colorsRow))
         section("General")
         val cOn = CheckBox(this).apply { text = "Mantener la pantalla encendida"; isChecked = Prefs.keepScreenOn }
         ll.addView(cOn)
+        val cDark = CheckBox(this).apply { text = "Modo oscuro (solo la interfaz; las hojas no cambian)"; isChecked = Ui.dark }
+        ll.addView(cDark)
         val langs = listOf("es", "en", "pt", "fr")
         val sLang = Ui.spinner(this, listOf("Español", "English", "Português", "Français"), max(0, langs.indexOf(Prefs.inkLang)))
         ll.addView(Ui.labeled(this, "Idioma para convertir escritura a texto", sLang))
@@ -788,10 +1247,16 @@ class EditorActivity : Activity(), NoteCanvas.Host {
                 Prefs.smoothing = smooth / 100f * 0.9f
                 Prefs.holdShape = cHold.isChecked
                 Prefs.tapGestures = cTap.isChecked
+                Prefs.rotateGesture = cRot.isChecked
+                val look = uiFont != Prefs.uiFont || accent != Prefs.accent || btn != Prefs.buttonColor
+                Prefs.uiFont = uiFont
+                Prefs.accent = accent
+                Prefs.buttonColor = btn
                 Prefs.keepScreenOn = cOn.isChecked
                 Prefs.inkLang = langs[sLang.selectedItemPosition.coerceIn(0, langs.size - 1)]
                 if (cOn.isChecked) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (cDark.isChecked != Ui.dark) toggleDark() else if (look) { save(); recreate() }
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -810,7 +1275,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         } else {
             window.decorView.systemUiVisibility = if (fullscreen)
                 (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
-            else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            else (if (Ui.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
         }
     }
 

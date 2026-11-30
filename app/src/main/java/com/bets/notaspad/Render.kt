@@ -16,6 +16,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -73,12 +74,80 @@ object Render {
         c.drawRect(0f, 0f, page.w, page.h, bg)
         drawTemplate(c, page)
         val dark = page.isDark()
-        for (item in page.items) {
-            if (xf != null && ids != null && ids.contains(item.id)) {
-                c.save(); c.concat(xf); drawItem(c, item, dark); c.restore()
-            } else {
-                drawItem(c, item, dark)
+        var nodes: HashMap<String, NodeItem>? = null
+        for (item in page.items) if (item is NodeItem) {
+            val m = nodes ?: HashMap<String, NodeItem>().also { nodes = it }
+            m[item.id] = item
+        }
+        val first = page.layers[0].id
+        val known = HashSet<String>()
+        for (l in page.layers) known.add(l.id)
+        for (layer in page.layers) {
+            if (!layer.visible) continue
+            val faded = layer.opacity < 0.995f
+            if (faded) c.saveLayerAlpha(0f, 0f, page.w, page.h, (layer.opacity * 255).toInt().coerceIn(0, 255))
+            for (pass in 0..1) {
+                for (item in page.items) {
+                    val lid = if (item.layer.isNotEmpty() && item.layer in known) item.layer else first
+                    if (lid != layer.id) continue
+                    if ((item is LinkItem) != (pass == 0)) continue
+                    if (item is LinkItem) {
+                        drawLink(c, item, nodes, ids, xf)
+                    } else if (xf != null && ids != null && ids.contains(item.id)) {
+                        c.save(); c.concat(xf); drawItem(c, item, dark); c.restore()
+                    } else {
+                        drawItem(c, item, dark)
+                    }
+                }
             }
+            if (faded) c.restore()
+        }
+    }
+
+    /** Calcula los extremos del conector a partir de los nodos (siguiendo un arrastre en curso). */
+    fun linkEnds(l: LinkItem, nodes: Map<String, NodeItem>?, ids: Set<String>?, xf: Matrix?): Boolean {
+        if (nodes == null) return false
+        val a = nodes[l.from] ?: return false
+        val b = nodes[l.to] ?: return false
+        val pa = floatArrayOf(a.cx, a.cy)
+        val pb = floatArrayOf(b.cx, b.cy)
+        var sa = 1f
+        var sb = 1f
+        if (xf != null && ids != null) {
+            if (ids.contains(a.id)) { xf.mapPoints(pa); sa = matrixScale(xf) }
+            if (ids.contains(b.id)) { xf.mapPoints(pb); sb = matrixScale(xf) }
+        }
+        val dx = pb[0] - pa[0]
+        val dy = pb[1] - pa[1]
+        val d = hypot(dx, dy)
+        if (d < 1f) return false
+        fun edge(hw: Float, hh: Float): Float {
+            val tx = if (abs(dx) > 0.001f) hw / abs(dx) else Float.MAX_VALUE
+            val ty = if (abs(dy) > 0.001f) hh / abs(dy) else Float.MAX_VALUE
+            return min(tx, ty)
+        }
+        val ta = edge(a.w * sa / 2f + 3f, a.h * sa / 2f + 3f)
+        val tb = edge(b.w * sb / 2f + 3f, b.h * sb / 2f + 3f)
+        l.ex0 = pa[0] + dx * ta; l.ey0 = pa[1] + dy * ta
+        l.ex1 = pb[0] - dx * tb; l.ey1 = pb[1] - dy * tb
+        l.resetBounds()
+        return true
+    }
+
+    private fun drawLink(c: Canvas, l: LinkItem, nodes: Map<String, NodeItem>?, ids: Set<String>?, xf: Matrix?) {
+        if (!linkEnds(l, nodes, ids, xf)) return
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = l.color; style = Paint.Style.STROKE; strokeWidth = l.width; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        c.drawLine(l.ex0, l.ey0, l.ex1, l.ey1, p)
+        if (l.arrow) {
+            val a = atan2(l.ey1 - l.ey0, l.ex1 - l.ex0)
+            val len = max(8f, l.width * 4f)
+            val path = Path()
+            path.moveTo(l.ex1 - len * cos(a - 0.45f), l.ey1 - len * sin(a - 0.45f))
+            path.lineTo(l.ex1, l.ey1)
+            path.lineTo(l.ex1 - len * cos(a + 0.45f), l.ey1 - len * sin(a + 0.45f))
+            c.drawPath(path, p)
         }
     }
 
@@ -88,7 +157,150 @@ object Render {
             is ShapeItem -> drawShape(c, item)
             is ImageItem -> drawImage(c, item)
             is TextItem -> drawText(c, item)
+            is StickyItem -> drawSticky(c, item)
+            is TableItem -> drawTable(c, item)
+            is TapeItem -> drawTape(c, item)
+            is NodeItem -> drawNode(c, item)
+            is LinkItem -> {}
         }
+    }
+
+    private fun layoutFor(text: String, size: Float, color: Int, font: String, width: Int, align: Layout.Alignment, bold: Boolean = false): StaticLayout {
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        tp.textSize = max(1f, size)
+        tp.color = color
+        tp.isSubpixelText = true
+        tp.typeface = Fonts.typeface(font, bold, false)
+        return StaticLayout.Builder.obtain(text, 0, text.length, tp, max(4, width))
+            .setAlignment(align).setLineSpacing(0f, 1.08f).setIncludePad(false).build()
+    }
+
+    private fun drawSticky(c: Canvas, s: StickyItem) {
+        c.save()
+        c.rotate(s.rot, s.cx, s.cy)
+        val l = s.cx - s.w / 2f; val t = s.cy - s.h / 2f; val r = s.cx + s.w / 2f; val b = s.cy + s.h / 2f
+        val fold = min(s.w, s.h) * 0.14f
+        c.drawRect(l + 2f, t + 3f, r + 2f, b + 3f, Paint().apply { color = Color.argb(40, 0, 0, 0) })
+        val body = Path()
+        body.moveTo(l, t); body.lineTo(r, t); body.lineTo(r, b - fold); body.lineTo(r - fold, b); body.lineTo(l, b); body.close()
+        c.drawPath(body, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.color })
+        val corner = Path()
+        corner.moveTo(r, b - fold); corner.lineTo(r - fold, b - fold); corner.lineTo(r - fold, b); corner.close()
+        c.drawPath(corner, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Brushes.blend(s.color, Color.BLACK, 0.18f) })
+        val pad = max(4f, s.w * 0.07f)
+        val lay = (s.cache as? StaticLayout) ?: layoutFor(s.text, s.size, s.textColor, s.font, (s.w - pad * 2).toInt(), Layout.Alignment.ALIGN_NORMAL).also { s.cache = it }
+        c.save()
+        c.clipRect(l, t, r, b)
+        c.translate(l + pad, t + pad)
+        lay.draw(c)
+        c.restore()
+        c.restore()
+    }
+
+    private fun drawTable(c: Canvas, tb: TableItem) {
+        c.save()
+        c.rotate(tb.rot, tb.cx, tb.cy)
+        val l = tb.cx - tb.w / 2f; val t = tb.cy - tb.h / 2f
+        val cw = tb.w / tb.cols
+        val rh = tb.h / tb.rows
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tb.lineColor; style = Paint.Style.STROKE; strokeWidth = max(0.6f, tb.size * 0.07f) }
+        c.drawRect(l, t, l + tb.w, t + tb.h, Paint().apply { color = Color.argb(235, 255, 255, 255) })
+        if (tb.header && Color.alpha(tb.headColor) > 0) c.drawRect(l, t, l + tb.w, t + rh, Paint().apply { color = tb.headColor })
+        @Suppress("UNCHECKED_CAST")
+        val lays: Array<StaticLayout?> = (tb.cache as? Array<StaticLayout?>) ?: arrayOfNulls<StaticLayout>(tb.rows * tb.cols).also { tb.cache = it }
+        val pad = max(2f, tb.size * 0.35f)
+        for (r in 0 until tb.rows) for (col in 0 until tb.cols) {
+            val txt = tb.cell(r, col)
+            if (txt.isEmpty()) continue
+            val idx = r * tb.cols + col
+            val lay = lays[idx] ?: layoutFor(txt, tb.size, tb.textColor, "sans-serif", (cw - pad * 2).toInt(), Layout.Alignment.ALIGN_NORMAL, tb.header && r == 0).also { lays[idx] = it }
+            c.save()
+            c.clipRect(l + col * cw, t + r * rh, l + (col + 1) * cw, t + (r + 1) * rh)
+            c.translate(l + col * cw + pad, t + r * rh + max(pad, (rh - lay.height) / 2f))
+            lay.draw(c)
+            c.restore()
+        }
+        for (r in 0..tb.rows) c.drawLine(l, t + r * rh, l + tb.w, t + r * rh, line)
+        for (col in 0..tb.cols) c.drawLine(l + col * cw, t, l + col * cw, t + tb.h, line)
+        c.restore()
+    }
+
+    private fun drawTape(c: Canvas, tp: TapeItem) {
+        val len = hypot(tp.x1 - tp.x0, tp.y1 - tp.y0)
+        if (len < 1f) return
+        val ang = Math.toDegrees(atan2((tp.y1 - tp.y0).toDouble(), (tp.x1 - tp.x0).toDouble())).toFloat()
+        val hw = tp.width / 2f
+        c.save()
+        c.translate(tp.x0, tp.y0)
+        c.rotate(ang)
+        val path = Path()
+        val teeth = max(3, (tp.width / 4f).toInt())
+        path.moveTo(0f, -hw)
+        path.lineTo(len, -hw)
+        for (i in 1..teeth) path.lineTo(len + (if (i % 2 == 1) 2.5f else 0f), -hw + tp.width * i / teeth)
+        path.lineTo(0f, hw)
+        for (i in 1..teeth) path.lineTo(if (i % 2 == 1) -2.5f else 0f, hw - tp.width * i / teeth)
+        path.close()
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tp.color; alpha = (Color.alpha(tp.color) * 0.82f).toInt() })
+        c.save()
+        c.clipPath(path)
+        val pp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 255, 255, 255); strokeWidth = max(1f, tp.width * 0.12f); style = Paint.Style.STROKE }
+        when (tp.pattern) {
+            1 -> { var x = -tp.width; while (x < len + tp.width) { c.drawLine(x, hw, x + tp.width, -hw, pp); x += tp.width * 0.45f } }
+            2 -> {
+                pp.style = Paint.Style.FILL
+                val st = tp.width * 0.33f
+                var x = st / 2f
+                var row = 0
+                while (x < len) {
+                    var y = -hw + st / 2f + (if (row % 2 == 0) 0f else st / 2f)
+                    while (y < hw) { c.drawCircle(x, y, st * 0.17f, pp); y += st }
+                    x += st; row++
+                }
+            }
+            3 -> {
+                pp.strokeWidth = max(0.6f, tp.width * 0.05f)
+                val st = tp.width / 4f
+                var x = 0f
+                while (x < len) { c.drawLine(x, -hw, x, hw, pp); x += st }
+                var y = -hw
+                while (y < hw) { c.drawLine(0f, y, len, y, pp); y += st }
+            }
+            4 -> {
+                val zz = Path()
+                val st = tp.width * 0.4f
+                var x = 0f
+                zz.moveTo(0f, 0f)
+                var up = true
+                while (x < len) { x += st; zz.lineTo(x, if (up) -hw * 0.45f else hw * 0.45f); up = !up }
+                c.drawPath(zz, pp)
+            }
+            else -> {}
+        }
+        c.restore()
+        c.restore()
+    }
+
+    private fun drawNode(c: Canvas, nd: NodeItem) {
+        c.save()
+        c.rotate(nd.rot, nd.cx, nd.cy)
+        val r = RectF(nd.cx - nd.w / 2f, nd.cy - nd.h / 2f, nd.cx + nd.w / 2f, nd.cy + nd.h / 2f)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = nd.fill }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = nd.stroke; style = Paint.Style.STROKE; strokeWidth = max(1f, nd.size * 0.1f) }
+        when (nd.shape) {
+            1 -> { c.drawOval(r, fill); c.drawOval(r, stroke) }
+            2 -> { c.drawRect(r, fill); c.drawRect(r, stroke) }
+            3 -> { val rr = r.height() / 2f; c.drawRoundRect(r, rr, rr, fill); c.drawRoundRect(r, rr, rr, stroke) }
+            else -> { val rr = min(r.width(), r.height()) * 0.18f; c.drawRoundRect(r, rr, rr, fill); c.drawRoundRect(r, rr, rr, stroke) }
+        }
+        val pad = nd.size * 0.6f
+        val lay = (nd.cache as? StaticLayout) ?: layoutFor(nd.text, nd.size, nd.textColor, "sans-serif-medium", (nd.w - pad * 2).toInt(), Layout.Alignment.ALIGN_CENTER).also { nd.cache = it }
+        c.save()
+        c.clipRect(r)
+        c.translate(r.left + pad, nd.cy - lay.height / 2f)
+        lay.draw(c)
+        c.restore()
+        c.restore()
     }
 
     private fun lp(color: Int, w: Float): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -298,6 +510,10 @@ object Brushes {
 
     fun draw(c: Canvas, s: StrokeItem, dark: Boolean) {
         if (s.count == 0) return
+        if (s.brush == Brush.CUSTOM) {
+            val b = BrushLib.get(s.custom)
+            if (b != null) { BrushLib.drawStroke(c, s, b); return }
+        }
         val cached = s.cache
         @Suppress("UNCHECKED_CAST")
         val paths: Array<Path> = if (cached is Array<*>) cached as Array<Path> else build(s).also { s.cache = it }
@@ -359,6 +575,7 @@ object Brushes {
             })
             Brush.LAPIZ -> arrayOf(variablePath(pts, n) { i -> sz * (0.55f + 0.6f * pr(i)) })
             Brush.PLUMON -> arrayOf(variablePath(pts, n) { sz * 1.1f })
+            Brush.CUSTOM -> arrayOf(variablePath(pts, n) { i -> sz * (0.4f + 0.5f * pr(i)) })
         }
     }
 

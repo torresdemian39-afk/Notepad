@@ -27,12 +27,19 @@ import kotlin.math.min
 import kotlin.math.pow
 
 object Ui {
-    val BG = Color.rgb(247, 247, 245)
-    val INK = Color.rgb(29, 29, 31)
-    val MUTED = Color.rgb(110, 112, 118)
-    val ACCENT = Color.rgb(47, 107, 255)
-    val LINE = Color.rgb(224, 224, 220)
-    val DESK = Color.rgb(220, 223, 228)
+    /** Modo oscuro: solo cambia la interfaz, nunca el papel. */
+    var dark = false
+    val BG: Int get() = if (dark) Color.rgb(28, 29, 33) else Color.rgb(247, 247, 245)
+    var custom = 0
+    var font: android.graphics.Typeface = android.graphics.Typeface.DEFAULT
+    val SURFACE: Int get() = if (custom != 0) custom else if (dark) Color.rgb(40, 42, 47) else Color.WHITE
+    /** Color del texto/icono sobre un botón. */
+    val ON_SURFACE: Int get() = if (custom != 0) (if (luminance(custom) < 0.55f) Color.WHITE else Color.rgb(25, 25, 28)) else INK
+    val INK: Int get() = if (dark) Color.rgb(232, 233, 236) else Color.rgb(29, 29, 31)
+    val MUTED: Int get() = if (dark) Color.rgb(150, 153, 160) else Color.rgb(110, 112, 118)
+    var ACCENT = Color.rgb(47, 107, 255)
+    val LINE: Int get() = if (dark) Color.rgb(58, 60, 66) else Color.rgb(224, 224, 220)
+    val DESK: Int get() = if (dark) Color.rgb(18, 19, 22) else Color.rgb(220, 223, 228)
 
     val PEN_COLORS = listOf(
         Color.rgb(20, 20, 22), Color.rgb(90, 92, 98), Color.rgb(30, 90, 255), Color.rgb(0, 160, 230),
@@ -50,12 +57,12 @@ object Ui {
 
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
 
-    fun bg(ctx: Context, on: Boolean, dark: Boolean = false): GradientDrawable = GradientDrawable().apply {
+    fun bg(ctx: Context, on: Boolean, borderless: Boolean = false): GradientDrawable = GradientDrawable().apply {
         cornerRadius = dp(ctx, 10f).toFloat()
-        if (dark) {
-            setColor(if (on) ACCENT else Color.argb(0, 0, 0, 0))
+        if (borderless) {
+            setColor(if (on) ACCENT else if (custom != 0) custom else Color.argb(0, 0, 0, 0))
         } else {
-            setColor(if (on) ACCENT else Color.WHITE)
+            setColor(if (on) ACCENT else SURFACE)
             setStroke(dp(ctx, 1f), if (on) ACCENT else LINE)
         }
     }
@@ -63,7 +70,8 @@ object Ui {
     fun chip(ctx: Context, text: String, onClick: () -> Unit): TextView = TextView(ctx).apply {
         this.text = text
         textSize = 14f
-        setTextColor(INK)
+        setTextColor(ON_SURFACE)
+        typeface = font
         gravity = Gravity.CENTER
         val h = dp(ctx, 12f)
         val v = dp(ctx, 8f)
@@ -80,15 +88,38 @@ object Ui {
         background = bg(ctx, false, true)
     }
 
-    fun setOn(ctx: Context, tv: TextView, on: Boolean) {
-        tv.background = bg(ctx, on)
-        tv.setTextColor(if (on) Color.WHITE else INK)
+    fun setOn(ctx: Context, v: View, on: Boolean) {
+        if (v is android.widget.ImageView) {
+            v.background = bg(ctx, on, borderless = true)
+            (v.drawable as? IconDrawable)?.let { it.color = if (on) Color.WHITE else iconInk(); it.invalidateSelf() }
+            return
+        }
+        v.background = bg(ctx, on)
+        if (v is TextView) v.setTextColor(if (on) Color.WHITE else ON_SURFACE)
+    }
+
+    /** Aplica el tema (oscuro o claro) antes de crear la interfaz. */
+    fun iconInk(): Int = if (custom != 0) ON_SURFACE else INK
+
+    fun applyTheme(act: Activity) {
+        dark = Prefs.darkUi
+        ACCENT = Prefs.accent
+        custom = Prefs.buttonColor
+        font = Fonts.typeface(Prefs.uiFont, false, false)
+        act.setTheme(if (dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
+    }
+
+    fun styleBars(act: Activity) {
+        act.window.statusBarColor = BG
+        act.window.navigationBarColor = BG
+        act.window.decorView.systemUiVisibility = if (dark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
     }
 
     fun hint(ctx: Context, text: String): TextView = TextView(ctx).apply {
         this.text = text
         textSize = 13f
         setTextColor(MUTED)
+        typeface = font
         setPadding(dp(ctx, 8f), 0, dp(ctx, 8f), 0)
     }
 
@@ -100,7 +131,7 @@ object Ui {
     /** Deslizador logarítmico (útil para grosores). */
     fun seek(ctx: Context, label: String, lo: Float, hi: Float, value: Float, fmt: (Float) -> String, onChange: (Float) -> Unit): LinearLayout {
         val ll = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tv = TextView(ctx).apply { textSize = 13f; setTextColor(INK); text = "$label ${fmt(value)}"; minWidth = dp(ctx, 104f) }
+        val tv = TextView(ctx).apply { textSize = 13f; setTextColor(INK); typeface = font; text = "$label ${fmt(value)}"; minWidth = dp(ctx, 96f) }
         val sb = SeekBar(ctx)
         sb.max = 1000
         sb.progress = ((ln(value.coerceIn(lo, hi) / lo) / ln(hi / lo)) * 1000f).toInt()
@@ -146,7 +177,7 @@ object Ui {
     fun labeled(ctx: Context, label: String, v: View): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, dp(ctx, 6f), 0, dp(ctx, 4f))
-        addView(TextView(ctx).apply { text = label; textSize = 12f; setTextColor(MUTED) })
+        addView(TextView(ctx).apply { text = label; textSize = 12f; setTextColor(MUTED); typeface = font })
         addView(v, LinearLayout.LayoutParams(-1, -2))
     }
 

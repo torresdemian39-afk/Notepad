@@ -38,6 +38,9 @@ class NoteCanvas(
         fun editText(pageIndex: Int, item: TextItem?, x: Float, y: Float)
         fun stylusDetected()
         fun message(text: String)
+        fun editItem(pageIndex: Int, item: Item)
+        fun mapTap(pageIndex: Int, node: NodeItem?, x: Float, y: Float)
+        fun mapLinkNew(pageIndex: Int, from: NodeItem, x: Float, y: Float)
     }
 
     private class Edit(val page: Page, val before: List<Item>, val after: List<Item>)
@@ -123,6 +126,13 @@ class NoteCanvas(
 
     private val holdRunnable = Runnable { onHold() }
 
+    // Rotación libre de la vista con dos dedos
+    var viewRot = 0f
+        private set
+    private var lastAngle = 0f
+    private var liveTape: TapeItem? = null
+    private var mapFrom: NodeItem? = null
+
     private val shadowPaint = Paint().apply { color = Color.argb(38, 0, 0, 0) }
 
     init {
@@ -188,6 +198,11 @@ class NoteCanvas(
     private fun clamp() {
         val cw = maxW * scale
         val ch = totalH * scale
+        if (viewRot != 0f) {
+            tx = tx.coerceIn(min(-cw + 80f * density, width - 80f * density), width - 80f * density)
+            ty = ty.coerceIn(min(-ch + 80f * density, height - 80f * density), height - 80f * density)
+            return
+        }
         tx = if (cw <= width) (width - cw) / 2f else tx.coerceIn(width - cw - 60f * density, 60f * density)
         val lo = min(0f, height - ch) - 120f * density
         ty = ty.coerceIn(lo, 120f * density)
@@ -199,6 +214,20 @@ class NoteCanvas(
         tx = fx - (fx - tx) * r
         ty = fy - (fy - ty) * r
         scale = ns
+    }
+
+    private fun unrotMatrix(): Matrix = Matrix().apply { setRotate(-viewRot, width / 2f, height / 2f) }
+
+    private fun unrot(x: Float, y: Float): FloatArray {
+        val p = floatArrayOf(x, y)
+        if (viewRot != 0f) unrotMatrix().mapPoints(p)
+        return p
+    }
+
+    fun resetRotation() {
+        viewRot = 0f
+        clamp()
+        invalidate()
     }
 
     fun currentPage(): Int {
@@ -232,7 +261,26 @@ class NoteCanvas(
 
     // ---------- Historial ----------
 
+    private fun pruneLinks(page: Page) {
+        val ids = HashSet<String>()
+        for (it in page.items) if (it is NodeItem) ids.add(it.id)
+        page.items.removeAll { it is LinkItem && (it.from !in ids || it.to !in ids) }
+    }
+
+    private fun refreshLinks(page: Page) {
+        val nodes = HashMap<String, NodeItem>()
+        for (it in page.items) if (it is NodeItem) nodes[it.id] = it
+        for (it in page.items) if (it is LinkItem) Render.linkEnds(it, nodes, null, null)
+    }
+
+    /** Asigna la capa activa a un objeto nuevo (o conserva la suya si existe en la hoja). */
+    private fun stamp(page: Page, item: Item, keep: Boolean = false): Item {
+        if (keep && item.layer.isNotEmpty() && page.layers.any { it.id == item.layer }) return item
+        return item.withLayer(page.active().id)
+    }
+
     private fun pushEdit(page: Page, before: List<Item>) {
+        pruneLinks(page)
         undoStack.add(Edit(page, before, page.items.toList()))
         if (undoStack.size > 100) undoStack.removeAt(0)
         redoStack.clear()
@@ -312,6 +360,8 @@ class NoteCanvas(
         c.drawColor(Ui.DESK)
         if (nb.pages.isEmpty()) return
         c.save()
+        if (viewRot != 0f) c.rotate(viewRot, width / 2f, height / 2f)
+        c.save()
         c.translate(tx, ty)
         c.scale(scale, scale)
         val viewTop = -ty / scale
@@ -336,6 +386,7 @@ class NoteCanvas(
         }
         if (laser.isNotEmpty()) drawLaser(c)
         c.restore()
+        c.restore()
         if (hovering && actTool == null) drawHover(c)
     }
 
@@ -358,12 +409,24 @@ class NoteCanvas(
                         if (hl) Brush.RESALTADOR else ts.brush,
                         if (hl) ts.hlColor else penColor(),
                         if (hl) ts.hlSize else ts.penSize,
-                        live.toArray()
+                        live.toArray(),
+                        if (!hl && ts.brush == Brush.CUSTOM) ts.customBrush else null
                     )
                     Brushes.draw(c, s, dark)
                 }
             }
             Tool.SHAPE -> liveShape?.let { Render.drawItem(c, it, dark) }
+            Tool.TAPE -> liveTape?.let { Render.drawItem(c, it, dark) }
+            Tool.MAP -> {
+                val f = mapFrom
+                if (f != null && hypot(lastX - startX, lastY - startY) > 10f / scale) {
+                    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE; strokeWidth = 2f * density / scale; color = Ui.ACCENT
+                        pathEffect = DashPathEffect(floatArrayOf(6f * density / scale, 4f * density / scale), 0f)
+                    }
+                    c.drawLine(f.cx, f.cy, lastX, lastY, p)
+                }
+            }
             Tool.LASSO -> if (lasso.size >= 4) {
                 val path = Path()
                 path.moveTo(lasso.data[0], lasso.data[1])
@@ -470,7 +533,7 @@ class NoteCanvas(
     }
 
     private fun fingerCanDraw(): Boolean {
-        if (ts.tool == Tool.TEXT) return true
+        if (ts.tool == Tool.TEXT || ts.tool == Tool.LASSO || ts.tool == Tool.MAP) return true
         return when (Prefs.stylusMode) {
             0 -> !stylusSeen
             1 -> false
@@ -479,7 +542,9 @@ class NoteCanvas(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(e: MotionEvent): Boolean {
+    override fun onTouchEvent(raw: MotionEvent): Boolean {
+        val e = MotionEvent.obtain(raw)
+        if (viewRot != 0f) e.transform(unrotMatrix())
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestUnbufferedDispatch(e)
@@ -500,7 +565,7 @@ class NoteCanvas(
                     beginAction(e, 0, effectiveTool(e, 0))
                 } else {
                     mode = Mode.NAV
-                    navReset(e, -1)
+                    navReset(raw, -1)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -520,9 +585,9 @@ class NoteCanvas(
                     if (mode == Mode.DRAW && drawIsFinger) {
                         cancelAction()
                         mode = Mode.NAV
-                        navReset(e, -1)
+                        navReset(raw, -1)
                     } else if (mode == Mode.NAV) {
-                        navReset(e, -1)
+                        navReset(raw, -1)
                     }
                     // Si dibuja el stylus, los dedos/palma se ignoran (rechazo de palma).
                 }
@@ -533,14 +598,14 @@ class NoteCanvas(
                         val idx = e.findPointerIndex(drawPointer)
                         if (idx >= 0) moveAction(e, idx)
                     }
-                    Mode.NAV -> navMove(e)
+                    Mode.NAV -> navMove(raw)
                     else -> {}
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 val ai = e.actionIndex
                 if (mode == Mode.NAV) {
-                    navReset(e, ai)
+                    navReset(raw, ai)
                 } else if (mode == Mode.DRAW && e.getPointerId(ai) == drawPointer) {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) cancelAction() else { moveAction(e, ai); endAction() }
                     mode = Mode.NONE
@@ -556,6 +621,7 @@ class NoteCanvas(
                         endAction()
                     }
                 } else if (mode == Mode.NAV) {
+                    snapRotation()
                     val quick = e.eventTime - tapStart < 300 && navMoved < touchSlop * 2
                     if (Prefs.tapGestures && quick) {
                         if (tapMax == 2) { undo(); host.message("Deshacer") }
@@ -569,7 +635,37 @@ class NoteCanvas(
                 mode = Mode.NONE
             }
         }
+        e.recycle()
         return true
+    }
+
+    private fun snapRotation() {
+        var r = viewRot % 360f
+        if (r > 180f) r -= 360f
+        if (r <= -180f) r += 360f
+        val near = (r / 90f).roundToInt() * 90f
+        if (abs(r - near) < 6f) r = near
+        if (r == -180f) r = 180f
+        if (r != viewRot) {
+            val u0 = unrot(width / 2f, height / 2f)
+            viewRot = if (abs(r) < 0.01f) 0f else r
+            val u1 = unrot(width / 2f, height / 2f)
+            tx += u1[0] - u0[0]
+            ty += u1[1] - u0[1]
+            clamp()
+            invalidate()
+        }
+    }
+
+    private fun angle(e: MotionEvent, exclude: Int): Float {
+        var a = -1
+        var b = -1
+        for (i in 0 until e.pointerCount) {
+            if (i == exclude) continue
+            if (a < 0) a = i else if (b < 0) b = i
+        }
+        if (a < 0 || b < 0) return 0f
+        return Math.toDegrees(atan2((e.getY(b) - e.getY(a)).toDouble(), (e.getX(b) - e.getX(a)).toDouble())).toFloat()
     }
 
     override fun onHoverEvent(e: MotionEvent): Boolean {
@@ -619,6 +715,7 @@ class NoteCanvas(
         lastFx = sx / n
         lastFy = sy / n
         lastSpan = span(e, exclude)
+        lastAngle = angle(e, exclude)
     }
 
     private fun span(e: MotionEvent, exclude: Int): Float {
@@ -640,18 +737,37 @@ class NoteCanvas(
         val fx = sx / n
         val fy = sy / n
         val sp = span(e, -1)
+        val ang = angle(e, -1)
         val dx = fx - lastFx
         val dy = fy - lastFy
-        tx += dx
-        ty += dy
+        val rr = Math.toRadians(-viewRot.toDouble())
+        val cs = kotlin.math.cos(rr).toFloat()
+        val sn = kotlin.math.sin(rr).toFloat()
+        tx += dx * cs - dy * sn
+        ty += dx * sn + dy * cs
         navMoved += abs(dx) + abs(dy)
         if (sp > 0f && lastSpan > 0f) {
-            zoomAt(fx, fy, sp / lastSpan)
+            if (Prefs.rotateGesture) {
+                var da = ang - lastAngle
+                while (da > 180f) da -= 360f
+                while (da < -180f) da += 360f
+                if (abs(da) > 0.05f) {
+                    val u0 = unrot(fx, fy)
+                    viewRot += da
+                    val u1 = unrot(fx, fy)
+                    tx += u1[0] - u0[0]
+                    ty += u1[1] - u0[1]
+                    navMoved += abs(da) * 3f
+                }
+            }
+            val u = unrot(fx, fy)
+            zoomAt(u[0], u[1], sp / lastSpan)
             navMoved += abs(sp - lastSpan)
         }
         lastFx = fx
         lastFy = fy
         lastSpan = sp
+        lastAngle = ang
         clamp()
         invalidate()
         reportPage()
@@ -724,7 +840,15 @@ class NoteCanvas(
         }
         val pi = pageAt(wx, wy)
         if (pi < 0) { actTool = null; return }
+        val creates = tool == Tool.PEN || tool == Tool.HIGHLIGHTER || tool == Tool.SHAPE || tool == Tool.TAPE || tool == Tool.MAP
+        val al = nb.pages[pi].active()
+        if (creates && (!al.visible || al.locked)) {
+            host.message("La capa activa «${al.name}» está " + (if (!al.visible) "oculta" else "bloqueada"))
+            actTool = null
+            return
+        }
         actPage = pi
+        refreshLinks(nb.pages[pi])
         val lx = wx - left(pi)
         val ly = wy - tops[pi]
         startX = lx; startY = ly
@@ -752,6 +876,11 @@ class NoteCanvas(
                 lasso.add2(lx, ly)
             }
             Tool.SHAPE -> liveShape = Geo.makeShape(ts.shapeKind, lx, ly, lx, ly, ts.shapeColor, ts.shapeWidth, ts.shapeFill)
+            Tool.TAPE -> liveTape = TapeItem(newId(), null, false, lx, ly, lx, ly, ts.tapeWidth, ts.tapeColor, ts.tapePattern)
+            Tool.MAP -> {
+                val page = nb.pages[pi]
+                mapFrom = page.items.lastOrNull { it is NodeItem && page.editable(it) && Geo.itemHit(it, lx, ly, 2f) } as? NodeItem
+            }
             else -> {}
         }
         invalidate()
@@ -817,6 +946,8 @@ class NoteCanvas(
                 if (hypot(lx - lasso.data[n - 2], ly - lasso.data[n - 1]) > 2f / scale) lasso.add2(lx, ly)
             }
             Tool.SHAPE -> liveShape = Geo.makeShape(ts.shapeKind, startX, startY, lx, ly, ts.shapeColor, ts.shapeWidth, ts.shapeFill)
+            Tool.TAPE -> liveTape = liveTape?.copy(x1 = lx, y1 = ly)
+            Tool.MAP -> { lastX = lx; lastY = ly }
             else -> {}
         }
     }
@@ -846,14 +977,31 @@ class NoteCanvas(
                 if (pi >= 0 && s != null) {
                     val b = s.bounds()
                     val minSize = 4f + s.width * 2f
-                    if (b.width() > minSize || b.height() > minSize) edit(pi) { it.items.add(s) }
+                    if (b.width() > minSize || b.height() > minSize) edit(pi) { it.items.add(stamp(it, s)) }
                 }
                 liveShape = null
             }
+            Tool.TAPE -> {
+                val t = liveTape
+                if (pi >= 0 && t != null && hypot(t.x1 - t.x0, t.y1 - t.y0) > 8f) edit(pi) { it.items.add(stamp(it, t)) }
+                liveTape = null
+            }
+            Tool.MAP -> if (pi >= 0) {
+                val page = nb.pages[pi]
+                val from = mapFrom
+                val moved = hypot(lastX - startX, lastY - startY) > 10f / scale
+                if (!moved) {
+                    host.mapTap(pi, from, startX, startY)
+                } else if (from != null) {
+                    val target = page.items.lastOrNull { it is NodeItem && it.id != from.id && page.editable(it) && Geo.itemHit(it, lastX, lastY, 4f) } as? NodeItem
+                    if (target != null) addLink(pi, from.id, target.id) else host.mapLinkNew(pi, from, lastX, lastY)
+                }
+                mapFrom = null
+            }
             Tool.TEXT -> if (pi >= 0) {
                 val page = nb.pages[pi]
-                val hit = page.items.lastOrNull { it is TextItem && !it.locked && Geo.itemHit(it, startX, startY, 4f) } as? TextItem
-                host.editText(pi, hit, startX, startY)
+                val hit = page.items.lastOrNull { page.editable(it) && (it is TextItem || it is StickyItem || it is NodeItem || it is TableItem) && Geo.itemHit(it, startX, startY, 4f) }
+                if (hit == null || hit is TextItem) host.editText(pi, hit as? TextItem, startX, startY) else host.editItem(pi, hit)
             }
             else -> {}
         }
@@ -881,6 +1029,8 @@ class NoteCanvas(
         actPage = -1
         live.clear()
         liveShape = null
+        liveTape = null
+        mapFrom = null
         lasso.clear()
         eraseBefore = null
         showEraser = false
@@ -890,7 +1040,7 @@ class NoteCanvas(
     private fun commitLive(pi: Int, tool: Tool) {
         val shape = liveShape
         if (snapped && shape != null) {
-            edit(pi) { it.items.add(shape) }
+            edit(pi) { it.items.add(stamp(it, shape)) }
         } else if (live.size >= 3) {
             if (!snapped) {
                 val n = live.size
@@ -902,9 +1052,10 @@ class NoteCanvas(
                 if (hl) Brush.RESALTADOR else ts.brush,
                 if (hl) ts.hlColor else penColor(),
                 if (hl) ts.hlSize else ts.penSize,
-                live.toArray()
+                live.toArray(),
+                if (!hl && ts.brush == Brush.CUSTOM) ts.customBrush else null
             )
-            edit(pi) { it.items.add(st) }
+            edit(pi) { it.items.add(stamp(it, st)) }
         }
         live.clear()
         liveShape = null
@@ -929,7 +1080,7 @@ class NoteCanvas(
         val r = ts.eraserSize / 2f
         var any = false
         for (it in page.items) {
-            if (it.locked || !(it is StrokeItem || it is ShapeItem)) continue
+            if (!erasable(page, it)) continue
             val b = it.bounds()
             if (x < b.left - r || x > b.right + r || y < b.top - r || y > b.bottom + r) continue
             any = true
@@ -939,13 +1090,13 @@ class NoteCanvas(
         val out = ArrayList<Item>(page.items.size)
         var changed = false
         for (it in page.items) {
-            if (it.locked || !(it is StrokeItem || it is ShapeItem)) { out.add(it); continue }
+            if (!erasable(page, it)) { out.add(it); continue }
             if (ts.eraserHlOnly && !(it is StrokeItem && it.brush == Brush.RESALTADOR)) { out.add(it); continue }
             val b = it.bounds()
             if (x < b.left - r || x > b.right + r || y < b.top - r || y > b.bottom + r) { out.add(it); continue }
-            if (ts.eraserMode == EraserMode.TRAZO || it is ShapeItem) {
+            if (ts.eraserMode == EraserMode.TRAZO || it !is StrokeItem) {
                 if (Geo.itemHit(it, x, y, r)) changed = true else out.add(it)
-            } else if (it is StrokeItem) {
+            } else {
                 val parts = Geo.splitStroke(it, x, y, r)
                 if (parts == null) out.add(it) else { changed = true; out.addAll(parts) }
             }
@@ -958,6 +1109,9 @@ class NoteCanvas(
         }
     }
 
+    private fun erasable(page: Page, it: Item): Boolean =
+        page.editable(it) && (it is StrokeItem || it is ShapeItem || it is TapeItem || it is LinkItem)
+
     // ---------- Lazo y selección ----------
 
     private fun finishLasso(pi: Int) {
@@ -967,11 +1121,11 @@ class NoteCanvas(
         var len = 0f
         for (i in 1 until poly.size / 2) len += hypot(poly[i * 2] - poly[i * 2 - 2], poly[i * 2 + 1] - poly[i * 2 - 1])
         if (len < 12f / scale) {
-            val hit = page.items.lastOrNull { Geo.itemHit(it, startX, startY, 6f / scale) }
+            val hit = page.items.lastOrNull { it !is LinkItem && page.layerOf(it).let { l -> l.visible && !l.locked } && Geo.itemHit(it, startX, startY, 6f / scale) }
             if (hit != null) selectItems(pi, listOf(hit), hit.locked)
             return
         }
-        val chosen = page.items.filter { !it.locked && Geo.itemInLasso(it, poly) }
+        val chosen = page.items.filter { it !is LinkItem && page.editable(it) && Geo.itemInLasso(it, poly) }
         if (chosen.isNotEmpty()) selectItems(pi, chosen, false)
     }
 
@@ -987,6 +1141,7 @@ class NoteCanvas(
             val g = it.groupId
             if (it.id in ids || (g != null && g in groups)) sel.add(it.id)
         }
+        for (it in nb.pages[pi].items) if (it is LinkItem && it.from in sel && it.to in sel) sel.add(it.id)
         selPage = pi
         selLocked = locked
         host.selectionChanged()
@@ -995,7 +1150,8 @@ class NoteCanvas(
 
     fun selectAll(pi: Int) {
         if (pi !in nb.pages.indices) return
-        val items = nb.pages[pi].items.filter { !it.locked }
+        val page = nb.pages[pi]
+        val items = page.items.filter { it !is LinkItem && page.editable(it) }
         if (items.isEmpty()) return
         selectItems(pi, items, false)
     }
@@ -1017,7 +1173,7 @@ class NoteCanvas(
         if (selPage !in nb.pages.indices) return null
         var r: RectF? = null
         for (it in nb.pages[selPage].items) {
-            if (it.id !in sel) continue
+            if (it.id !in sel || it is LinkItem) continue
             val b = it.bounds()
             if (r == null) r = RectF(b) else r.union(b)
         }
@@ -1077,9 +1233,13 @@ class NoteCanvas(
 
     private fun remap(items: List<Item>): List<Item> {
         val gm = HashMap<String, String>()
+        val idm = HashMap<String, String>()
+        for (it in items) idm[it.id] = newId()
         return items.map { item ->
             val g = item.groupId
-            item.withId(newId()).withGroup(if (g == null) null else gm.getOrPut(g) { newId() }).withLocked(false)
+            var n: Item = item.withId(idm[item.id] ?: newId()).withGroup(if (g == null) null else gm.getOrPut(g) { newId() }).withLocked(false)
+            if (n is LinkItem) n = n.copy(from = idm[n.from] ?: n.from, to = idm[n.to] ?: n.to)
+            n
         }
     }
 
@@ -1097,7 +1257,7 @@ class NoteCanvas(
         val pi = selPage
         val m = Matrix().apply { setTranslate(18f, 18f) }
         val copies = remap(items).map { it.transformed(m) }
-        edit(pi) { it.items.addAll(copies) }
+        edit(pi) { p -> p.items.addAll(copies.map { stamp(p, it, true) }) }
         selectItems(pi, copies, false)
     }
 
@@ -1118,7 +1278,7 @@ class NoteCanvas(
         val pi = currentPage()
         val m = Matrix().apply { setTranslate(18f, 18f) }
         val items = remap(clipboard).map { it.transformed(m) }
-        edit(pi) { it.items.addAll(items) }
+        edit(pi) { p -> p.items.addAll(items.map { stamp(p, it, true) }) }
         selectItems(pi, items, false)
     }
 
@@ -1182,7 +1342,7 @@ class NoteCanvas(
         if (pi < 0) return
         edit(pi) { p ->
             if (removeStrokes) p.items.removeAll { it.id in ids }
-            p.items.add(t)
+            p.items.add(stamp(p, t))
         }
         selectItems(pi, listOf(t), false)
     }
@@ -1196,7 +1356,88 @@ class NoteCanvas(
     }
 
     fun putNew(pi: Int, item: Item) {
-        edit(pi) { it.items.add(item) }
+        edit(pi) { it.items.add(stamp(it, item)) }
+    }
+
+    // ---------- Mapas conceptuales, inserciones y capas ----------
+
+    fun makeNode(text: String, x: Float, y: Float): NodeItem {
+        val size = 13f
+        val longest = text.lines().maxOfOrNull { it.length } ?: 1
+        val w = (longest * size * 0.58f + size * 2.4f).coerceIn(90f, 230f)
+        val perLine = max(1f, (w - size * 1.2f) / (size * 0.58f))
+        var lines = 0
+        for (ln in text.lines()) lines += max(1, ceil(ln.length / perLine).toInt())
+        val h = max(44f, lines * size * 1.15f + size * 1.8f)
+        val stroke = ts.nodeColor
+        val fill = Color.rgb((Color.red(stroke) + 255 * 4) / 5, (Color.green(stroke) + 255 * 4) / 5, (Color.blue(stroke) + 255 * 4) / 5)
+        return NodeItem(newId(), null, false, text, ts.nodeShape, fill, stroke, Color.rgb(25, 25, 28), size, x, y, w, h, 0f)
+    }
+
+    fun addLink(pi: Int, from: String, to: String) {
+        if (pi !in nb.pages.indices) return
+        val page = nb.pages[pi]
+        if (page.items.any { it is LinkItem && ((it.from == from && it.to == to) || (it.from == to && it.to == from)) }) return
+        edit(pi) { it.items.add(stamp(it, LinkItem(newId(), null, false, from, to, Color.rgb(90, 95, 105), 1.6f, true))) }
+    }
+
+    fun addNode(pi: Int, node: NodeItem, linkFrom: String?) {
+        if (pi !in nb.pages.indices) return
+        edit(pi) { p ->
+            p.items.add(stamp(p, node))
+            if (linkFrom != null) p.items.add(stamp(p, LinkItem(newId(), null, false, linkFrom, node.id, Color.rgb(90, 95, 105), 1.6f, true)))
+        }
+    }
+
+    fun visibleCenter(pi: Int): FloatArray {
+        val page = nb.pages[pi]
+        val x = ((width / 2f - tx) / scale - left(pi)).coerceIn(40f, max(40f, page.w - 40f))
+        val y = ((height / 2f - ty) / scale - tops[pi]).coerceIn(40f, max(40f, page.h - 40f))
+        return floatArrayOf(x, y)
+    }
+
+    /** Inserta objetos centrados en la vista actual y los deja seleccionados. */
+    fun insertCentered(items: List<Item>) {
+        if (items.isEmpty()) return
+        val pi = currentPage()
+        val page = nb.pages[pi]
+        val al = page.active()
+        if (!al.visible || al.locked) { host.message("La capa activa está oculta o bloqueada"); return }
+        var r: RectF? = null
+        for (it in items) {
+            if (it is LinkItem) continue
+            val b = it.bounds()
+            if (r == null) r = RectF(b) else r.union(b)
+        }
+        val box = r ?: RectF()
+        val c = visibleCenter(pi)
+        val m = Matrix().apply { setTranslate(c[0] - box.centerX(), c[1] - box.centerY()) }
+        val placed = items.map { it.transformed(m) }
+        edit(pi) { p -> p.items.addAll(placed.map { stamp(p, it) }) }
+        selectItems(pi, placed, false)
+    }
+
+    fun putAll(pi: Int, items: List<Item>) {
+        if (items.isEmpty()) return
+        edit(pi) { it.items.addAll(items) }
+    }
+
+    fun removeLayerItems(pi: Int, layerId: String) {
+        if (pi !in nb.pages.indices) return
+        val page = nb.pages[pi]
+        edit(pi) { p -> p.items.removeAll { page.layerIdOf(it) == layerId } }
+    }
+
+    fun moveSelToLayer(layerId: String) {
+        mapSel { it.withLayer(layerId) }
+        host.message("Movido a la capa")
+    }
+
+    fun layersChanged(pi: Int) {
+        if (pi in nb.pages.indices) nb.pages[pi].dirty = true
+        clearSelection()
+        nb.modified = true
+        invalidate()
     }
 
     fun removeItem(pi: Int, id: String) {
@@ -1220,7 +1461,7 @@ class NoteCanvas(
         var cy = (height / 2f - ty) / scale - tops[pi]
         cx = cx.coerceIn(w / 2f, max(w / 2f, page.w - w / 2f))
         cy = cy.coerceIn(h / 2f, max(h / 2f, page.h - h / 2f))
-        val item = ImageItem(newId(), null, false, file, file, cx, cy, w, h, 0f)
+        val item = ImageItem(newId(), null, false, file, file, cx, cy, w, h, 0f, page.active().id)
         edit(pi) { it.items.add(item) }
         if (ts.tool != Tool.LASSO) host.message("Imagen agregada. Usa Lazo para moverla.")
         selectItems(pi, listOf(item), false)

@@ -28,3 +28,30 @@ Si sale una cruz roja, copia el error del paso "Compilar" y compártelo para cor
 - Imágenes: insertar, **quitar fondo con IA**, quitar fondo por color, varita mágica, borrador, restaurar, recortar.
 - Láser para presentar, mano para desplazar.
 - Exportar PDF, PNG y respaldo .zip (y reimportarlo). Autoguardado.
+
+## Novedades 2.0
+- Girar la hoja libremente con dos dedos (se endereza sola cerca de 0°/90°/180°; botón «Enderezar»).
+- Capas por hoja: crear, ocultar, bloquear, opacidad, ordenar, duplicar, mover objetos a otra capa.
+- Insertar: tablas editables, notas adhesivas, mapas conceptuales (ideas conectadas), cintas decorativas.
+- Pinceles descargables y 6 pinceles de sello incluidos (tiza, acuarela, carboncillo, etc.).
+- Portadas para las libretas (diseños o imagen propia).
+- Interfaz: modo oscuro, fuente, color de acento y color de botones personalizables.
+- Firma fija: los APK nuevos se instalan encima del anterior.
+
+## Formato de pincel (.json)
+Un enlace directo a una imagen PNG/JPG también sirve (lo oscuro u opaco se vuelve el trazo).
+```json
+{
+  "name": "Mi pincel",
+  "stamp": "https://ejemplo.com/sello.png",
+  "spacing": 0.15,
+  "scatter": 0.0,
+  "rotation": 0,
+  "sizeJitter": 0.0,
+  "opacity": 0.8,
+  "pressureSize": true,
+  "pressureOpacity": false,
+  "follow": false
+}
+```
+`stamp` puede ser una URL, una ruta relativa al JSON o `data:image/png;base64,...`.

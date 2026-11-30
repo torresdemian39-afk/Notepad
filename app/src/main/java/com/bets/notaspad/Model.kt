@@ -58,7 +58,8 @@ enum class Brush(val label: String) {
     CALIGRAFIA("Caligrafía"),
     AEROGRAFO("Aerógrafo"),
     NEON("Neón"),
-    RESALTADOR("Resaltador")
+    RESALTADOR("Resaltador"),
+    CUSTOM("Personalizado")
 }
 
 enum class ShapeKind(val label: String) {
@@ -124,9 +125,12 @@ sealed class Item {
     abstract val id: String
     abstract val groupId: String?
     abstract val locked: Boolean
+    abstract val layer: String
 
     @JvmField var cache: Any? = null
     private var bnd: RectF? = null
+
+    fun resetBounds() { bnd = null }
 
     fun bounds(): RectF {
         val b = bnd
@@ -147,7 +151,9 @@ data class StrokeItem(
     val color: Int,
     val size: Float,
     /** x, y, presión */
-    val pts: FloatArray
+    val pts: FloatArray,
+    val custom: String? = null,
+    override val layer: String = ""
 ) : Item() {
     val count: Int get() = pts.size / 3
 
@@ -166,6 +172,7 @@ data class StrokeItem(
             Brush.NEON -> size * 2.5f
             Brush.PINCEL, Brush.FUENTE -> size * 1.2f
             Brush.CALIGRAFIA -> size * 1.4f
+            Brush.CUSTOM -> size * 1.6f
             else -> size * 0.8f
         } + 1f
         return RectF(l - pad, t - pad, r + pad, b + pad)
@@ -183,7 +190,8 @@ data class ShapeItem(
     val color: Int,
     val width: Float,
     val fill: Int,
-    val arrow: Boolean
+    val arrow: Boolean,
+    override val layer: String = ""
 ) : Item() {
     override fun computeBounds(): RectF {
         val n = pts.size / 2
@@ -211,7 +219,8 @@ data class ImageItem(
     val cy: Float,
     val w: Float,
     val h: Float,
-    val rot: Float
+    val rot: Float,
+    override val layer: String = ""
 ) : Item() {
     override fun computeBounds(): RectF = rotatedBounds(cx, cy, w, h, rot)
 }
@@ -230,7 +239,8 @@ data class TextItem(
     val cx: Float,
     val cy: Float,
     val w: Float,
-    val rot: Float
+    val rot: Float,
+    override val layer: String = ""
 ) : Item() {
     override fun computeBounds(): RectF {
         val h = Render.textLayout(this).height.toFloat()
@@ -238,11 +248,136 @@ data class TextItem(
     }
 }
 
+/** Nota adhesiva (post-it). */
+data class StickyItem(
+    override val id: String,
+    override val groupId: String?,
+    override val locked: Boolean,
+    val text: String,
+    val color: Int,
+    val textColor: Int,
+    val font: String,
+    val size: Float,
+    val cx: Float,
+    val cy: Float,
+    val w: Float,
+    val h: Float,
+    val rot: Float,
+    override val layer: String = ""
+) : Item() {
+    override fun computeBounds(): RectF = rotatedBounds(cx, cy, w, h, rot)
+}
+
+/** Tabla de filas × columnas. */
+data class TableItem(
+    override val id: String,
+    override val groupId: String?,
+    override val locked: Boolean,
+    val rows: Int,
+    val cols: Int,
+    val cells: List<String>,
+    val header: Boolean,
+    val lineColor: Int,
+    val headColor: Int,
+    val textColor: Int,
+    val size: Float,
+    val cx: Float,
+    val cy: Float,
+    val w: Float,
+    val h: Float,
+    val rot: Float,
+    override val layer: String = ""
+) : Item() {
+    override fun computeBounds(): RectF = rotatedBounds(cx, cy, w, h, rot)
+    fun cell(r: Int, c: Int): String = cells.getOrElse(r * cols + c) { "" }
+}
+
+/** Cinta decorativa (washi tape). */
+data class TapeItem(
+    override val id: String,
+    override val groupId: String?,
+    override val locked: Boolean,
+    val x0: Float,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float,
+    val width: Float,
+    val color: Int,
+    val pattern: Int,
+    override val layer: String = ""
+) : Item() {
+    override fun computeBounds(): RectF {
+        val p = width * 0.8f + 2f
+        return RectF(kotlin.math.min(x0, x1) - p, kotlin.math.min(y0, y1) - p, kotlin.math.max(x0, x1) + p, kotlin.math.max(y0, y1) + p)
+    }
+}
+
+/** Nodo de mapa conceptual. shape: 0 redondeado, 1 elipse, 2 rectángulo, 3 nube/píldora */
+data class NodeItem(
+    override val id: String,
+    override val groupId: String?,
+    override val locked: Boolean,
+    val text: String,
+    val shape: Int,
+    val fill: Int,
+    val stroke: Int,
+    val textColor: Int,
+    val size: Float,
+    val cx: Float,
+    val cy: Float,
+    val w: Float,
+    val h: Float,
+    val rot: Float,
+    override val layer: String = ""
+) : Item() {
+    override fun computeBounds(): RectF = rotatedBounds(cx, cy, w, h, rot)
+}
+
+/** Conector entre dos nodos; sus extremos siguen a los nodos. */
+data class LinkItem(
+    override val id: String,
+    override val groupId: String?,
+    override val locked: Boolean,
+    val from: String,
+    val to: String,
+    val color: Int,
+    val width: Float,
+    val arrow: Boolean,
+    override val layer: String = ""
+) : Item() {
+    @JvmField var ex0 = 0f
+    @JvmField var ey0 = 0f
+    @JvmField var ex1 = 0f
+    @JvmField var ey1 = 0f
+
+    override fun computeBounds(): RectF {
+        val p = width * 5f + 2f
+        return RectF(kotlin.math.min(ex0, ex1) - p, kotlin.math.min(ey0, ey1) - p, kotlin.math.max(ex0, ex1) + p, kotlin.math.max(ey0, ey1) + p)
+    }
+}
+
+fun Item.withLayer(l: String): Item = when (this) {
+    is StrokeItem -> copy(layer = l)
+    is ShapeItem -> copy(layer = l)
+    is ImageItem -> copy(layer = l)
+    is TextItem -> copy(layer = l)
+    is StickyItem -> copy(layer = l)
+    is TableItem -> copy(layer = l)
+    is TapeItem -> copy(layer = l)
+    is NodeItem -> copy(layer = l)
+    is LinkItem -> copy(layer = l)
+}
+
 fun Item.withId(nid: String): Item = when (this) {
     is StrokeItem -> copy(id = nid)
     is ShapeItem -> copy(id = nid)
     is ImageItem -> copy(id = nid)
     is TextItem -> copy(id = nid)
+    is StickyItem -> copy(id = nid)
+    is TableItem -> copy(id = nid)
+    is TapeItem -> copy(id = nid)
+    is NodeItem -> copy(id = nid)
+    is LinkItem -> copy(id = nid)
 }
 
 fun Item.withLocked(v: Boolean): Item = when (this) {
@@ -250,6 +385,11 @@ fun Item.withLocked(v: Boolean): Item = when (this) {
     is ShapeItem -> copy(locked = v)
     is ImageItem -> copy(locked = v)
     is TextItem -> copy(locked = v)
+    is StickyItem -> copy(locked = v)
+    is TableItem -> copy(locked = v)
+    is TapeItem -> copy(locked = v)
+    is NodeItem -> copy(locked = v)
+    is LinkItem -> copy(locked = v)
 }
 
 fun Item.withGroup(g: String?): Item = when (this) {
@@ -257,6 +397,11 @@ fun Item.withGroup(g: String?): Item = when (this) {
     is ShapeItem -> copy(groupId = g)
     is ImageItem -> copy(groupId = g)
     is TextItem -> copy(groupId = g)
+    is StickyItem -> copy(groupId = g)
+    is TableItem -> copy(groupId = g)
+    is TapeItem -> copy(groupId = g)
+    is NodeItem -> copy(groupId = g)
+    is LinkItem -> copy(groupId = g)
 }
 
 fun Item.withColor(c: Int): Item = when (this) {
@@ -267,6 +412,11 @@ fun Item.withColor(c: Int): Item = when (this) {
     )
     is ImageItem -> this
     is TextItem -> copy(color = c)
+    is StickyItem -> copy(color = c, textColor = if (luminance(c) < 0.5f) Color.WHITE else Color.rgb(30, 30, 30))
+    is TableItem -> copy(lineColor = c, headColor = Color.argb(45, Color.red(c), Color.green(c), Color.blue(c)))
+    is TapeItem -> copy(color = c)
+    is NodeItem -> copy(stroke = c, fill = Color.argb(Color.alpha(fill), (Color.red(c) + 255 * 3) / 4, (Color.green(c) + 255 * 3) / 4, (Color.blue(c) + 255 * 3) / 4))
+    is LinkItem -> copy(color = c)
 }
 
 fun matrixScale(m: Matrix): Float {
@@ -309,6 +459,27 @@ fun Item.transformed(m: Matrix): Item {
             m.mapPoints(c)
             copy(cx = c[0], cy = c[1], w = w * s, size = size * s, rot = rot + a)
         }
+        is StickyItem -> {
+            val c = floatArrayOf(cx, cy)
+            m.mapPoints(c)
+            copy(cx = c[0], cy = c[1], w = w * s, h = h * s, size = size * s, rot = rot + a)
+        }
+        is TableItem -> {
+            val c = floatArrayOf(cx, cy)
+            m.mapPoints(c)
+            copy(cx = c[0], cy = c[1], w = w * s, h = h * s, size = size * s, rot = rot + a)
+        }
+        is NodeItem -> {
+            val c = floatArrayOf(cx, cy)
+            m.mapPoints(c)
+            copy(cx = c[0], cy = c[1], w = w * s, h = h * s, size = size * s, rot = rot + a)
+        }
+        is TapeItem -> {
+            val p = floatArrayOf(x0, y0, x1, y1)
+            m.mapPoints(p)
+            copy(x0 = p[0], y0 = p[1], x1 = p[2], y1 = p[3], width = width * s)
+        }
+        is LinkItem -> this
     }
 }
 
@@ -318,10 +489,13 @@ fun Item.toJson(): JSONObject {
     val g = groupId
     if (g != null) o.put("g", g)
     if (locked) o.put("lk", true)
+    if (layer.isNotEmpty()) o.put("ly", layer)
     when (this) {
         is StrokeItem -> {
             o.put("t", "s"); o.put("b", brush.name); o.put("c", color)
             o.put("sz", size.toDouble()); o.put("p", floatsToB64(pts))
+            val cb = custom
+            if (cb != null) o.put("cb", cb)
         }
         is ShapeItem -> {
             o.put("t", "h"); o.put("k", kind.name); o.put("p", floatsToB64(pts)); o.put("cl", closed)
@@ -337,6 +511,27 @@ fun Item.toJson(): JSONObject {
             o.put("bo", bold); o.put("it", italic); o.put("al", align)
             o.put("cx", cx.toDouble()); o.put("cy", cy.toDouble()); o.put("w", w.toDouble()); o.put("r", rot.toDouble())
         }
+        is StickyItem -> {
+            o.put("t", "n"); o.put("tx", text); o.put("c", color); o.put("tc", textColor); o.put("fn", font); o.put("sz", size.toDouble())
+            o.put("cx", cx.toDouble()); o.put("cy", cy.toDouble()); o.put("w", w.toDouble()); o.put("h", h.toDouble()); o.put("r", rot.toDouble())
+        }
+        is TableItem -> {
+            o.put("t", "tb"); o.put("rows", rows); o.put("cols", cols)
+            val arr = JSONArray(); for (c in cells) arr.put(c); o.put("cells", arr)
+            o.put("hd", header); o.put("lc", lineColor); o.put("hc", headColor); o.put("tc", textColor); o.put("sz", size.toDouble())
+            o.put("cx", cx.toDouble()); o.put("cy", cy.toDouble()); o.put("w", w.toDouble()); o.put("h", h.toDouble()); o.put("r", rot.toDouble())
+        }
+        is TapeItem -> {
+            o.put("t", "tp"); o.put("x0", x0.toDouble()); o.put("y0", y0.toDouble()); o.put("x1", x1.toDouble()); o.put("y1", y1.toDouble())
+            o.put("wd", width.toDouble()); o.put("c", color); o.put("pt", pattern)
+        }
+        is NodeItem -> {
+            o.put("t", "nd"); o.put("tx", text); o.put("sh", shape); o.put("f", fill); o.put("c", stroke); o.put("tc", textColor); o.put("sz", size.toDouble())
+            o.put("cx", cx.toDouble()); o.put("cy", cy.toDouble()); o.put("w", w.toDouble()); o.put("h", h.toDouble()); o.put("r", rot.toDouble())
+        }
+        is LinkItem -> {
+            o.put("t", "lk2"); o.put("fr", from); o.put("to", to); o.put("c", color); o.put("wd", width.toDouble()); o.put("ar", arrow)
+        }
     }
     return o
 }
@@ -345,26 +540,69 @@ fun itemFromJson(o: JSONObject): Item? {
     val id = o.optString("id").ifEmpty { newId() }
     val g: String? = if (o.has("g")) o.getString("g") else null
     val lk = o.optBoolean("lk", false)
+    val ly = o.optString("ly", "")
     fun f(k: String): Float = o.optDouble(k, 0.0).toFloat()
     return try {
         when (o.optString("t")) {
-            "s" -> StrokeItem(id, g, lk, enumOr(o.optString("b"), Brush.PLUMA), o.getInt("c"), f("sz"), b64ToFloats(o.getString("p")))
+            "s" -> StrokeItem(
+                id, g, lk, enumOr(o.optString("b"), Brush.PLUMA), o.getInt("c"), f("sz"), b64ToFloats(o.getString("p")),
+                if (o.has("cb")) o.getString("cb") else null, ly
+            )
             "h" -> ShapeItem(
                 id, g, lk, enumOr(o.optString("k"), ShapeKind.POLIGONO), b64ToFloats(o.getString("p")),
-                o.optBoolean("cl", false), o.getInt("c"), f("wd"), o.optInt("f", 0), o.optBoolean("ar", false)
+                o.optBoolean("cl", false), o.getInt("c"), f("wd"), o.optInt("f", 0), o.optBoolean("ar", false), ly
             )
             "i" -> {
                 val file = o.getString("file")
-                ImageItem(id, g, lk, file, o.optString("orig", file), f("cx"), f("cy"), f("w"), f("h"), f("r"))
+                ImageItem(id, g, lk, file, o.optString("orig", file), f("cx"), f("cy"), f("w"), f("h"), f("r"), ly)
             }
             "x" -> TextItem(
                 id, g, lk, o.optString("tx"), o.optString("fn", "sans-serif"), f("sz"), o.getInt("c"),
-                o.optBoolean("bo", false), o.optBoolean("it", false), o.optInt("al", 0), f("cx"), f("cy"), f("w"), f("r")
+                o.optBoolean("bo", false), o.optBoolean("it", false), o.optInt("al", 0), f("cx"), f("cy"), f("w"), f("r"), ly
             )
+            "n" -> StickyItem(
+                id, g, lk, o.optString("tx"), o.getInt("c"), o.optInt("tc", Color.BLACK), o.optString("fn", "casual"), f("sz"),
+                f("cx"), f("cy"), f("w"), f("h"), f("r"), ly
+            )
+            "tb" -> {
+                val arr = o.optJSONArray("cells")
+                val cells = ArrayList<String>()
+                if (arr != null) for (i in 0 until arr.length()) cells.add(arr.optString(i))
+                TableItem(
+                    id, g, lk, o.optInt("rows", 3), o.optInt("cols", 3), cells, o.optBoolean("hd", true),
+                    o.optInt("lc", Color.DKGRAY), o.optInt("hc", 0), o.optInt("tc", Color.BLACK), f("sz"),
+                    f("cx"), f("cy"), f("w"), f("h"), f("r"), ly
+                )
+            }
+            "tp" -> TapeItem(id, g, lk, f("x0"), f("y0"), f("x1"), f("y1"), f("wd"), o.getInt("c"), o.optInt("pt", 0), ly)
+            "nd" -> NodeItem(
+                id, g, lk, o.optString("tx"), o.optInt("sh", 0), o.optInt("f", Color.WHITE), o.optInt("c", Color.DKGRAY),
+                o.optInt("tc", Color.BLACK), f("sz"), f("cx"), f("cy"), f("w"), f("h"), f("r"), ly
+            )
+            "lk2" -> LinkItem(id, g, lk, o.optString("fr"), o.optString("to"), o.optInt("c", Color.DKGRAY), f("wd"), o.optBoolean("ar", true), ly)
             else -> null
         }
     } catch (e: Exception) {
         null
+    }
+}
+
+/** Capa de una hoja. */
+class Layer(
+    var id: String = newId(),
+    var name: String = "Capa 1",
+    var visible: Boolean = true,
+    var locked: Boolean = false,
+    var opacity: Float = 1f
+) {
+    fun copyLayer(): Layer = Layer(id, name, visible, locked, opacity)
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("n", name).put("v", visible).put("lk", locked).put("o", opacity.toDouble())
+
+    companion object {
+        fun fromJson(o: JSONObject): Layer = Layer(
+            o.optString("id").ifEmpty { newId() }, o.optString("n", "Capa"), o.optBoolean("v", true),
+            o.optBoolean("lk", false), o.optDouble("o", 1.0).toFloat()
+        )
     }
 }
 
@@ -374,8 +612,30 @@ class Page(
     var landscape: Boolean = false,
     var template: Template = Template.RAYA,
     var paper: Int = Color.WHITE,
-    val items: MutableList<Item> = ArrayList()
+    val items: MutableList<Item> = ArrayList(),
+    val layers: MutableList<Layer> = arrayListOf(Layer("base", "Capa 1")),
+    var activeLayer: String = "base"
 ) {
+    /** Id de la capa real del objeto (los objetos sin capa van a la primera). */
+    fun layerIdOf(item: Item): String {
+        if (item.layer.isNotEmpty()) for (l in layers) if (l.id == item.layer) return item.layer
+        return layers[0].id
+    }
+
+    fun layerOf(item: Item): Layer {
+        val id = layerIdOf(item)
+        return layers.firstOrNull { it.id == id } ?: layers[0]
+    }
+
+    fun active(): Layer = layers.firstOrNull { it.id == activeLayer } ?: layers[0].also { activeLayer = it.id }
+
+    /** Se puede seleccionar/borrar: no bloqueado y su capa visible y sin bloquear. */
+    fun editable(item: Item): Boolean {
+        if (item.locked) return false
+        val l = layerOf(item)
+        return l.visible && !l.locked
+    }
+
     val w: Float get() = if (landscape) size.h else size.w
     val h: Float get() = if (landscape) size.w else size.h
     var node: RenderNode? = null
@@ -383,7 +643,15 @@ class Page(
 
     fun isDark(): Boolean = luminance(paper) < 0.45f
 
-    fun copyPage(): Page = Page(newId(), size, landscape, template, paper, ArrayList(items.map { it.withId(newId()) }))
+    fun copyPage(): Page {
+        val idMap = HashMap<String, String>()
+        for (it in items) idMap[it.id] = newId()
+        val copied = items.map { item ->
+            val n = item.withId(idMap[item.id] ?: newId())
+            if (n is LinkItem) n.copy(from = idMap[n.from] ?: n.from, to = idMap[n.to] ?: n.to) else n
+        }
+        return Page(newId(), size, landscape, template, paper, ArrayList(copied), ArrayList(layers.map { it.copyLayer() }), activeLayer)
+    }
 
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -391,6 +659,10 @@ class Page(
         val arr = JSONArray()
         for (it in items) arr.put(it.toJson())
         o.put("items", arr)
+        val la = JSONArray()
+        for (l in layers) la.put(l.toJson())
+        o.put("layers", la)
+        o.put("al", activeLayer)
         return o
     }
 
@@ -403,6 +675,12 @@ class Page(
                 enumOr(o.optString("tp"), Template.RAYA),
                 o.optInt("pc", Color.WHITE)
             )
+            val la = o.optJSONArray("layers")
+            if (la != null && la.length() > 0) {
+                p.layers.clear()
+                for (i in 0 until la.length()) p.layers.add(Layer.fromJson(la.getJSONObject(i)))
+            }
+            p.activeLayer = o.optString("al", p.layers[0].id)
             val arr = o.optJSONArray("items")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
@@ -421,13 +699,16 @@ class Notebook(
     var cover: Int = COVER_COLORS[0],
     var created: Long = System.currentTimeMillis(),
     var updated: Long = System.currentTimeMillis(),
-    val pages: MutableList<Page> = ArrayList()
+    val pages: MutableList<Page> = ArrayList(),
+    var coverStyle: String = "pagina",
+    var coverImage: String = ""
 ) {
     @Volatile var modified = false
 
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("id", id); o.put("title", title); o.put("cover", cover); o.put("created", created); o.put("updated", updated)
+        o.put("cs", coverStyle); o.put("ci", coverImage)
         val arr = JSONArray()
         for (p in pages) arr.put(p.toJson())
         o.put("pages", arr)
@@ -443,6 +724,8 @@ class Notebook(
                 o.optLong("created", System.currentTimeMillis()),
                 o.optLong("updated", System.currentTimeMillis())
             )
+            nb.coverStyle = o.optString("cs", "pagina")
+            nb.coverImage = o.optString("ci", "")
             val arr = o.optJSONArray("pages")
             if (arr != null) for (i in 0 until arr.length()) nb.pages.add(Page.fromJson(arr.getJSONObject(i)))
             if (nb.pages.isEmpty()) nb.pages.add(Page())

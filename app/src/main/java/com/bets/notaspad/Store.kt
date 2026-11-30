@@ -29,7 +29,7 @@ object Store {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    class Meta(val id: String, val title: String, val cover: Int, val updated: Long, val pages: Int)
+    class Meta(val id: String, val title: String, val cover: Int, val updated: Long, val pages: Int, val style: String = "pagina", val image: String = "")
 
     fun init(ctx: Context) {
         if (ready) return
@@ -45,7 +45,7 @@ object Store {
         .mapNotNull { f ->
             try {
                 val o = JSONObject(f.readText())
-                Meta(o.getString("id"), o.getString("title"), o.getInt("cover"), o.getLong("updated"), o.getInt("pages"))
+                Meta(o.getString("id"), o.getString("title"), o.getInt("cover"), o.getLong("updated"), o.getInt("pages"), o.optString("cs", "pagina"), o.optString("ci", ""))
             } catch (e: Exception) {
                 null
             }
@@ -77,6 +77,7 @@ object Store {
         val o = JSONObject()
         o.put("id", nb.id); o.put("title", nb.title); o.put("cover", nb.cover)
         o.put("updated", nb.updated); o.put("pages", nb.pages.size)
+        o.put("cs", nb.coverStyle); o.put("ci", nb.coverImage)
         File(nbDir, "${nb.id}.meta").writeText(o.toString())
     }
 
@@ -150,6 +151,14 @@ object Exporter {
             z.closeEntry()
             val files = LinkedHashSet<String>()
             for (p in nb.pages) for (it in p.items) if (it is ImageItem) { files.add(it.file); files.add(it.orig) }
+            if (nb.coverImage.isNotEmpty()) files.add(nb.coverImage)
+            val brushes = LinkedHashSet<String>()
+            for (p in nb.pages) for (it in p.items) if (it is StrokeItem) { val cb = it.custom; if (cb != null && !cb.startsWith("builtin:")) brushes.add(cb) }
+            for (b in brushes) for (f in BrushLib.files(b)) {
+                z.putNextEntry(ZipEntry("brushes/" + f.name))
+                f.inputStream().use { it.copyTo(z) }
+                z.closeEntry()
+            }
             for (f in files) {
                 val file = File(Store.imgDir, f)
                 if (!file.exists()) continue
@@ -168,6 +177,9 @@ object Exporter {
                 val name = e.name
                 if (name == "notebook.json") {
                     json = z.readBytes().toString(Charsets.UTF_8)
+                } else if (name.startsWith("brushes/") && !e.isDirectory) {
+                    val f = File(BrushLib.dir, File(name).name)
+                    FileOutputStream(f).use { z.copyTo(it) }
                 } else if (name.startsWith("images/") && !e.isDirectory) {
                     val f = File(Store.imgDir, File(name).name)
                     FileOutputStream(f).use { z.copyTo(it) }
@@ -180,12 +192,13 @@ object Exporter {
         val nb = Notebook.fromJson(JSONObject(s))
         nb.id = newId()
         nb.title = nb.title + " (importada)"
+        BrushLib.reload()
         Store.save(nb)
         return nb
     }
 }
 
-enum class Tool { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPE, TEXT, LASER, HAND }
+enum class Tool { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPE, TEXT, TAPE, MAP, LASER, HAND }
 
 enum class EraserMode(val label: String) { PRECISO("Preciso"), TRAZO("Trazo completo") }
 
@@ -224,6 +237,28 @@ object Prefs {
         get() = sp.getBoolean("tapGestures", true)
         set(v) { sp.edit().putBoolean("tapGestures", v).apply() }
 
+    var rotateGesture: Boolean
+        get() = sp.getBoolean("rotate", true)
+        set(v) { sp.edit().putBoolean("rotate", v).apply() }
+
+    /** Fuente de la interfaz (clave de Fonts). */
+    var uiFont: String
+        get() = sp.getString("uiFont", "sans-serif") ?: "sans-serif"
+        set(v) { sp.edit().putString("uiFont", v).apply() }
+
+    var accent: Int
+        get() = sp.getInt("accent", Color.rgb(47, 107, 255))
+        set(v) { sp.edit().putInt("accent", v).apply() }
+
+    /** 0 = automático */
+    var buttonColor: Int
+        get() = sp.getInt("buttonColor", 0)
+        set(v) { sp.edit().putInt("buttonColor", v).apply() }
+
+    var darkUi: Boolean
+        get() = sp.getBoolean("darkUi", false)
+        set(v) { sp.edit().putBoolean("darkUi", v).apply() }
+
     var keepScreenOn: Boolean
         get() = sp.getBoolean("keepOn", true)
         set(v) { sp.edit().putBoolean("keepOn", v).apply() }
@@ -261,6 +296,12 @@ class ToolState {
     var textColor = Color.BLACK
     var textBold = false
     var textItalic = false
+    var customBrush: String? = null
+    var tapeColor = Color.rgb(255, 150, 170)
+    var tapeWidth = 22f
+    var tapePattern = 1
+    var nodeShape = 0
+    var nodeColor = Color.rgb(47, 107, 255)
 
     var penSize: Float
         get() = brushSizes[brush] ?: defaultSize(brush)
@@ -276,6 +317,7 @@ class ToolState {
         Brush.AEROGRAFO -> 10f
         Brush.NEON -> 3f
         Brush.RESALTADOR -> 14f
+        Brush.CUSTOM -> 12f
     }
 
     fun save() {
@@ -290,6 +332,10 @@ class ToolState {
         o.put("shapeKind", shapeKind.name); o.put("shapeColor", shapeColor); o.put("shapeWidth", shapeWidth.toDouble()); o.put("shapeFill", shapeFill)
         o.put("textFont", textFont); o.put("textSize", textSize.toDouble()); o.put("textColor", textColor)
         o.put("textBold", textBold); o.put("textItalic", textItalic)
+        val cb = customBrush
+        if (cb != null) o.put("customBrush", cb)
+        o.put("tapeColor", tapeColor); o.put("tapeWidth", tapeWidth.toDouble()); o.put("tapePattern", tapePattern)
+        o.put("nodeShape", nodeShape); o.put("nodeColor", nodeColor)
         Prefs.raw.edit().putString("tools", o.toString()).apply()
     }
 
@@ -319,7 +365,53 @@ class ToolState {
             textColor = o.optInt("textColor", textColor)
             textBold = o.optBoolean("textBold", false)
             textItalic = o.optBoolean("textItalic", false)
+            customBrush = if (o.has("customBrush")) o.getString("customBrush") else null
+            if (brush == Brush.CUSTOM && customBrush == null) brush = Brush.PLUMA
+            tapeColor = o.optInt("tapeColor", tapeColor)
+            tapeWidth = o.optDouble("tapeWidth", 22.0).toFloat()
+            tapePattern = o.optInt("tapePattern", 1)
+            nodeShape = o.optInt("nodeShape", 0)
+            nodeColor = o.optInt("nodeColor", nodeColor)
         } catch (e: Exception) {
+        }
+    }
+}
+
+
+object ImageLoad {
+    /** Carga una imagen de la galería, corrige la rotación EXIF y la reduce a maxSide. */
+    fun load(ctx: Context, uri: android.net.Uri, maxSide: Int): Bitmap? {
+        try {
+            val cr = ctx.contentResolver
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            var sample = 1
+            while (opts.outWidth / sample > maxSide * 2 || opts.outHeight / sample > maxSide * 2) sample *= 2
+            val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+            var bmp: Bitmap = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) } ?: return null
+            val exif: Int? = try {
+                cr.openInputStream(uri)?.use {
+                    android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+                }
+            } catch (e: Exception) {
+                null
+            }
+            val deg = when (exif) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            val sc = kotlin.math.min(1f, maxSide.toFloat() / max(bmp.width, bmp.height))
+            if (deg != 0f || sc < 1f) {
+                val m = android.graphics.Matrix()
+                m.postScale(sc, sc)
+                m.postRotate(deg)
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            }
+            return bmp
+        } catch (e: Exception) {
+            return null
         }
     }
 }
