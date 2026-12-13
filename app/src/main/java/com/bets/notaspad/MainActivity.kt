@@ -27,6 +27,7 @@ class MainActivity : Activity() {
 
     private val reqImport = 10
     private val reqCover = 11
+    private val reqPdf = 12
     private var coverTarget: String? = null
     private var pendingCover: ((String) -> Unit)? = null
     private val thumbCache = HashMap<String, android.graphics.Bitmap>()
@@ -90,6 +91,10 @@ class MainActivity : Activity() {
             typeface = Typeface.create(Ui.font, Typeface.BOLD)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(iconButton(this, Icon.MOON, if (Ui.dark) "Modo claro" else "Modo oscuro") { Prefs.darkUi = !Ui.dark; recreate() })
+        head.addView(Ui.chip(this, "Abrir PDF") {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf")
+            try { startActivityForResult(i, reqPdf) } catch (e: Exception) { Toast.makeText(this, "No hay explorador de archivos", Toast.LENGTH_SHORT).show() }
+        })
         head.addView(Ui.chip(this, "Importar respaldo") { importBackup() })
         head.addView(Ui.chip(this, "+ Nueva libreta") { newNotebook() }.also { Ui.setOn(this, it, true) })
         root.addView(head)
@@ -286,6 +291,25 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
+        if (requestCode == reqPdf) {
+            var title = "PDF"
+            try {
+                contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) title = (c.getString(idx) ?: title).removeSuffix(".pdf").removeSuffix(".PDF")
+                }
+            } catch (e: Exception) {}
+            val wait = AlertDialog.Builder(this).setMessage("Abriendo PDF…").setCancelable(false).show()
+            Thread {
+                val nb = try { PdfImport.create(this, uri, title) } catch (e: Exception) { null }
+                runOnUiThread {
+                    wait.dismiss()
+                    if (nb == null) Toast.makeText(this, "No se pudo abrir el PDF (¿tiene contraseña?)", Toast.LENGTH_LONG).show()
+                    else open(nb.id)
+                }
+            }.start()
+            return
+        }
         if (requestCode == reqCover) {
             val bmp = ImageLoad.load(this, uri, 1400)
             if (bmp == null) { Toast.makeText(this, "No se pudo abrir la imagen", Toast.LENGTH_SHORT).show(); return }

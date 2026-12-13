@@ -68,10 +68,18 @@ object Fonts {
 
 object Render {
 
-    fun drawPage(c: Canvas, page: Page, ids: Set<String>? = null, xf: Matrix? = null) {
+    /**
+     * hide: objetos que no se graban (se dibujan aparte mientras se arrastran).
+     * sync: renderiza el PDF de fondo en este momento (exportar/miniaturas) en vez de pedirlo en segundo plano.
+     */
+    fun drawPage(c: Canvas, page: Page, ids: Set<String>? = null, xf: Matrix? = null, hide: Set<String>? = null, sync: Boolean = false) {
         val bg = Paint()
         bg.color = page.paper
         c.drawRect(0f, 0f, page.w, page.h, bg)
+        if (page.pdf.isNotEmpty()) {
+            val bmp = PdfPages.get(page, sync)
+            if (bmp != null) c.drawBitmap(bmp, null, RectF(0f, 0f, page.w, page.h), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
         drawTemplate(c, page)
         val dark = page.isDark()
         var nodes: HashMap<String, NodeItem>? = null
@@ -91,6 +99,7 @@ object Render {
                     val lid = if (item.layer.isNotEmpty() && item.layer in known) item.layer else first
                     if (lid != layer.id) continue
                     if ((item is LinkItem) != (pass == 0)) continue
+                    if (hide != null && hide.contains(item.id)) continue
                     if (item is LinkItem) {
                         drawLink(c, item, nodes, ids, xf)
                     } else if (xf != null && ids != null && ids.contains(item.id)) {
@@ -134,7 +143,7 @@ object Render {
         return true
     }
 
-    private fun drawLink(c: Canvas, l: LinkItem, nodes: Map<String, NodeItem>?, ids: Set<String>?, xf: Matrix?) {
+    fun drawLink(c: Canvas, l: LinkItem, nodes: Map<String, NodeItem>?, ids: Set<String>?, xf: Matrix?) {
         if (!linkEnds(l, nodes, ids, xf)) return
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = l.color; style = Paint.Style.STROKE; strokeWidth = l.width; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -229,11 +238,45 @@ object Render {
         val len = hypot(tp.x1 - tp.x0, tp.y1 - tp.y0)
         if (len < 1f) return
         val ang = Math.toDegrees(atan2((tp.y1 - tp.y0).toDouble(), (tp.x1 - tp.x0).toDouble())).toFloat()
-        val hw = tp.width / 2f
         c.save()
         c.translate(tp.x0, tp.y0)
         c.rotate(ang)
-        val path = Path()
+        @Suppress("UNCHECKED_CAST")
+        val cached = tp.cache as? Array<Path>
+        val paths: Array<Path> = cached ?: tapePaths(tp, len).also { tp.cache = it }
+        c.drawPath(paths[0], Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tp.color; alpha = (Color.alpha(tp.color) * 0.82f).toInt() })
+        val pp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 255, 255, 255) }
+        c.drawPath(paths[1], pp)
+        c.restore()
+    }
+
+    /** Contorno de la cinta y su patrón ya recortado (se calcula una sola vez). */
+    private fun tapePaths(tp: TapeItem, len: Float): Array<Path> {
+        val outline = Path()
+        val stroke = Path()
+        val c = PathCanvas(stroke)
+        drawTapeInto(c, tp, len, outline)
+        val pat = c.fillPath()
+        pat.op(outline, Path.Op.INTERSECT)
+        return arrayOf(outline, pat)
+    }
+
+    /** Lienzo mínimo que convierte líneas/círculos del patrón en un Path relleno. */
+    private class PathCanvas(val target: Path) {
+        var strokeWidth = 1f
+        fun line(x0: Float, y0: Float, x1: Float, y1: Float) {
+            val d = hypot(x1 - x0, y1 - y0)
+            if (d < 1e-3f) return
+            val nx = -(y1 - y0) / d * strokeWidth / 2f
+            val ny = (x1 - x0) / d * strokeWidth / 2f
+            target.moveTo(x0 + nx, y0 + ny); target.lineTo(x1 + nx, y1 + ny); target.lineTo(x1 - nx, y1 - ny); target.lineTo(x0 - nx, y0 - ny); target.close()
+        }
+        fun dot(x: Float, y: Float, r: Float) = target.addCircle(x, y, r, Path.Direction.CW)
+        fun fillPath(): Path = target.apply { fillType = Path.FillType.WINDING }
+    }
+
+    private fun drawTapeInto(pc: PathCanvas, tp: TapeItem, len: Float, path: Path) {
+        val hw = tp.width / 2f
         val teeth = max(3, (tp.width / 4f).toInt())
         path.moveTo(0f, -hw)
         path.lineTo(len, -hw)
@@ -241,44 +284,37 @@ object Render {
         path.lineTo(0f, hw)
         for (i in 1..teeth) path.lineTo(if (i % 2 == 1) -2.5f else 0f, hw - tp.width * i / teeth)
         path.close()
-        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tp.color; alpha = (Color.alpha(tp.color) * 0.82f).toInt() })
-        c.save()
-        c.clipPath(path)
-        val pp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 255, 255, 255); strokeWidth = max(1f, tp.width * 0.12f); style = Paint.Style.STROKE }
+        pc.strokeWidth = max(1f, tp.width * 0.12f)
         when (tp.pattern) {
-            1 -> { var x = -tp.width; while (x < len + tp.width) { c.drawLine(x, hw, x + tp.width, -hw, pp); x += tp.width * 0.45f } }
+            1 -> { var x = -tp.width; while (x < len + tp.width) { pc.line(x, hw, x + tp.width, -hw); x += tp.width * 0.45f } }
             2 -> {
-                pp.style = Paint.Style.FILL
                 val st = tp.width * 0.33f
                 var x = st / 2f
                 var row = 0
                 while (x < len) {
                     var y = -hw + st / 2f + (if (row % 2 == 0) 0f else st / 2f)
-                    while (y < hw) { c.drawCircle(x, y, st * 0.17f, pp); y += st }
+                    while (y < hw) { pc.dot(x, y, st * 0.17f); y += st }
                     x += st; row++
                 }
             }
             3 -> {
-                pp.strokeWidth = max(0.6f, tp.width * 0.05f)
+                pc.strokeWidth = max(0.6f, tp.width * 0.05f)
                 val st = tp.width / 4f
                 var x = 0f
-                while (x < len) { c.drawLine(x, -hw, x, hw, pp); x += st }
+                while (x < len) { pc.line(x, -hw, x, hw); x += st }
                 var y = -hw
-                while (y < hw) { c.drawLine(0f, y, len, y, pp); y += st }
+                while (y < hw) { pc.line(0f, y, len, y); y += st }
             }
             4 -> {
-                val zz = Path()
                 val st = tp.width * 0.4f
                 var x = 0f
-                zz.moveTo(0f, 0f)
+                var px = 0f
+                var py = 0f
                 var up = true
-                while (x < len) { x += st; zz.lineTo(x, if (up) -hw * 0.45f else hw * 0.45f); up = !up }
-                c.drawPath(zz, pp)
+                while (x < len) { x += st; val ny = if (up) -hw * 0.45f else hw * 0.45f; pc.line(px, py, x, ny); px = x; py = ny; up = !up }
             }
             else -> {}
         }
-        c.restore()
-        c.restore()
     }
 
     private fun drawNode(c: Canvas, nd: NodeItem) {
@@ -567,15 +603,8 @@ object Brushes {
             Brush.CALIGRAFIA -> arrayOf(nibPath(pts, n, sz))
             Brush.AEROGRAFO -> arrayOf(sprayPath(s))
             Brush.NEON -> arrayOf(variablePath(pts, n) { sz }, variablePath(pts, n) { sz * 0.35f })
-            Brush.PLUMA -> arrayOf(variablePath(pts, n) { i -> sz * (0.75f + 0.45f * pr(i)) })
-            Brush.FUENTE -> arrayOf(variablePath(pts, n) { i -> sz * (0.3f + 1.25f * pr(i)) })
-            Brush.PINCEL -> arrayOf(variablePath(pts, n) { i ->
-                val t = min(1f, min((i + 1) / 7f, (n - i) / 7f))
-                sz * (0.12f + 1.9f * pr(i).pow(1.3f)) * (0.3f + 0.7f * t)
-            })
-            Brush.LAPIZ -> arrayOf(variablePath(pts, n) { i -> sz * (0.55f + 0.6f * pr(i)) })
-            Brush.PLUMON -> arrayOf(variablePath(pts, n) { sz * 1.1f })
-            Brush.CUSTOM -> arrayOf(variablePath(pts, n) { i -> sz * (0.4f + 0.5f * pr(i)) })
+            Brush.PLUMA, Brush.FUENTE, Brush.PINCEL, Brush.LAPIZ, Brush.PLUMON, Brush.CUSTOM ->
+                arrayOf(variablePath(pts, n, widthFn(s.brush, sz, pts, n)))
         }
     }
 
@@ -588,29 +617,118 @@ object Brushes {
         return p
     }
 
-    /** Une círculos y cuadriláteros con la misma orientación: grosor variable sin huecos ni solapes visibles. */
+    /**
+     * Contorno de grosor variable: un solo polígono (lado izquierdo, tapa, lado derecho, tapa).
+     * Mucho más ligero para la GPU que un círculo por punto, sobre todo con zoom.
+     */
     private fun variablePath(pts: FloatArray, n: Int, width: (Int) -> Float): Path {
         val path = Path()
         path.fillType = Path.FillType.WINDING
-        var px = 0f; var py = 0f; var pr = 0f
+        if (n == 0) return path
+        if (n == 1) {
+            path.addCircle(pts[0], pts[1], max(0.2f, width(0) / 2f), Path.Direction.CW)
+            return path
+        }
+        val lx = FloatArray(n); val ly = FloatArray(n); val rx = FloatArray(n); val ry = FloatArray(n); val rr = FloatArray(n)
+        var nx = 0f
+        var ny = -1f
         for (i in 0 until n) {
+            val a = max(0, i - 1)
+            val b = min(n - 1, i + 1)
+            val dx = pts[b * 3] - pts[a * 3]
+            val dy = pts[b * 3 + 1] - pts[a * 3 + 1]
+            val d = hypot(dx, dy)
+            if (d > 1e-4f) { nx = -dy / d; ny = dx / d }
+            val r = max(0.2f, width(i) / 2f)
             val x = pts[i * 3]
             val y = pts[i * 3 + 1]
-            val r = max(0.2f, width(i) / 2f)
-            path.addCircle(x, y, r, Path.Direction.CW)
-            if (i > 0) {
-                val dx = x - px
-                val dy = y - py
-                val d = hypot(dx, dy)
-                if (d > 0.01f) {
-                    val nx = -dy / d
-                    val ny = dx / d
-                    quad(path, px + nx * pr, py + ny * pr, x + nx * r, y + ny * r, x - nx * r, y - ny * r, px - nx * pr, py - ny * pr)
+            rr[i] = r
+            lx[i] = x + nx * r; ly[i] = y + ny * r
+            rx[i] = x - nx * r; ry[i] = y - ny * r
+        }
+        path.moveTo(lx[0], ly[0])
+        for (i in 1 until n) path.lineTo(lx[i], ly[i])
+        val e = n - 1
+        val ex = pts[e * 3]; val ey = pts[e * 3 + 1]
+        val aE = Math.toDegrees(atan2((ly[e] - ey).toDouble(), (lx[e] - ex).toDouble())).toFloat()
+        path.arcTo(RectF(ex - rr[e], ey - rr[e], ex + rr[e], ey + rr[e]), aE, -180f, false)
+        for (i in e downTo 0) path.lineTo(rx[i], ry[i])
+        val sx = pts[0]; val sy = pts[1]
+        val aS = Math.toDegrees(atan2((ly[0] - sy).toDouble(), (lx[0] - sx).toDouble())).toFloat()
+        path.arcTo(RectF(sx - rr[0], sy - rr[0], sx + rr[0], sy + rr[0]), aS + 180f, -180f, false)
+        path.close()
+        return path
+    }
+
+    /** Ancho por punto de cada pincel (n = Int.MAX_VALUE mientras el trazo sigue vivo). */
+    fun widthFn(brush: Brush, sz: Float, pts: FloatArray, n: Int): (Int) -> Float {
+        fun pr(i: Int): Float = pts[i * 3 + 2]
+        return when (brush) {
+            Brush.PLUMA -> { i -> sz * (0.75f + 0.45f * pr(i)) }
+            Brush.FUENTE -> { i -> sz * (0.3f + 1.25f * pr(i)) }
+            Brush.PINCEL -> { i ->
+                val t = min(1f, min((i + 1) / 7f, (n - i) / 7f))
+                sz * (0.12f + 1.9f * pr(i).pow(1.3f)) * (0.3f + 0.7f * t)
+            }
+            Brush.LAPIZ -> { i -> sz * (0.55f + 0.6f * pr(i)) }
+            Brush.PLUMON -> { _ -> sz * 1.1f }
+            Brush.CUSTOM -> { i -> sz * (0.4f + 0.5f * pr(i)) }
+            Brush.CALIGRAFIA -> { _ -> 0.45f }
+            else -> { _ -> sz }
+        }
+    }
+
+    /** Opacidad final de cada pincel (el trazo vivo se pinta opaco y se aplica esto al final). */
+    fun alphaFactor(brush: Brush): Float = when (brush) {
+        Brush.RESALTADOR -> 0.45f
+        Brush.LAPIZ -> 0.85f
+        Brush.AEROGRAFO -> 0.5f
+        Brush.PLUMON -> 0.92f
+        else -> 1f
+    }
+
+    /** Agrega al Path del trazo vivo la pieza del punto i (no reconstruye lo anterior). */
+    fun addLivePiece(path: Path, brush: Brush, sz: Float, pts: FloatArray, i: Int, seed: Long) {
+        val x = pts[i * 3]
+        val y = pts[i * 3 + 1]
+        val p = pts[i * 3 + 2]
+        when (brush) {
+            Brush.AEROGRAFO -> {
+                val rnd = java.util.Random(seed * 31L + i)
+                val rad = sz * (0.6f + 0.8f * p)
+                for (k in 0 until 10) {
+                    val a = rnd.nextFloat() * 6.2831855f
+                    val d = rad * sqrt(rnd.nextFloat())
+                    path.addCircle(x + cos(a) * d, y + sin(a) * d, 0.35f + rnd.nextFloat() * 0.5f, Path.Direction.CW)
                 }
             }
-            px = x; py = y; pr = r
+            Brush.CALIGRAFIA -> {
+                path.addCircle(x, y, 0.225f, Path.Direction.CW)
+                if (i > 0) {
+                    val ang = Math.toRadians(40.0)
+                    val ux = cos(ang).toFloat(); val uy = -sin(ang).toFloat()
+                    val px = pts[(i - 1) * 3]; val py = pts[(i - 1) * 3 + 1]
+                    val ph = sz * (0.7f + 0.6f * pts[(i - 1) * 3 + 2])
+                    val h = sz * (0.7f + 0.6f * p)
+                    quad(path, px + ux * ph, py + uy * ph, x + ux * h, y + uy * h, x - ux * h, y - uy * h, px - ux * ph, py - uy * ph)
+                }
+            }
+            else -> {
+                val w = widthFn(brush, sz, pts, Int.MAX_VALUE)
+                val r = max(0.2f, (if (brush == Brush.RESALTADOR) sz else w(i)) / 2f)
+                path.addCircle(x, y, r, Path.Direction.CW)
+                if (i > 0) {
+                    val px = pts[(i - 1) * 3]; val py = pts[(i - 1) * 3 + 1]
+                    val pr = max(0.2f, (if (brush == Brush.RESALTADOR) sz else w(i - 1)) / 2f)
+                    val d = hypot(x - px, y - py)
+                    if (d > 0.01f) {
+                        val nx = -(y - py) / d
+                        val ny = (x - px) / d
+                        quad(path, px + nx * pr, py + ny * pr, x + nx * r, y + ny * r, x - nx * r, y - ny * r, px - nx * pr, py - ny * pr)
+                    }
+                }
+            }
         }
-        return path
     }
 
     private fun quad(path: Path, ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float, dx: Float, dy: Float) {
@@ -660,7 +778,7 @@ object Brushes {
         return path
     }
 
-    private fun pencilShader(color: Int): BitmapShader {
+    fun pencilShader(color: Int): BitmapShader {
         val key = color or -0x1000000
         pencil[key]?.let { return it }
         val size = 64

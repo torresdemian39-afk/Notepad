@@ -60,7 +60,10 @@ class NoteCanvas(
     private var fitted = false
     private val gap = 28f
     private var tops = FloatArray(0)
+    private var lefts = FloatArray(0)
+    /** Ancho total del contenido (en modo libro, dos hojas). */
     private var maxW = 1f
+    private var maxPageW = 1f
     private var totalH = 1f
     private var lastReportedPage = -1
 
@@ -131,6 +134,11 @@ class NoteCanvas(
         private set
     private var lastAngle = 0f
     private var liveTape: TapeItem? = null
+    private val liveChunks = ArrayList<Path>()
+    private var liveBuilt = 0
+    private var liveInChunk = 0
+    private val liveBox = RectF()
+    private var dragHide: Set<String>? = null
     private var mapFrom: NodeItem? = null
 
     private val shadowPaint = Paint().apply { color = Color.argb(38, 0, 0, 0) }
@@ -142,37 +150,90 @@ class NoteCanvas(
 
     // ---------- Disposición ----------
 
+    /** Coloca las hojas según el modo de vista: 0 cascada, 1 libro (de dos en dos), 2 horizontal. */
     fun relayout() {
-        maxW = 1f
-        for (p in nb.pages) maxW = max(maxW, p.w)
-        tops = FloatArray(nb.pages.size)
-        var y = gap
-        for (i in nb.pages.indices) {
-            tops[i] = y
-            y += nb.pages[i].h + gap
+        val n = nb.pages.size
+        tops = FloatArray(n)
+        lefts = FloatArray(n)
+        maxPageW = 1f
+        var maxPageH = 1f
+        for (p in nb.pages) { maxPageW = max(maxPageW, p.w); maxPageH = max(maxPageH, p.h) }
+        when (nb.viewMode) {
+            1 -> {
+                var y = gap
+                var rowW = 1f
+                var i = 0
+                while (i < n) {
+                    val a = nb.pages[i]
+                    val b = nb.pages.getOrNull(i + 1)
+                    rowW = max(rowW, a.w + (if (b != null) gap / 2f + b.w else 0f))
+                    i += 2
+                }
+                i = 0
+                while (i < n) {
+                    val a = nb.pages[i]
+                    val b = nb.pages.getOrNull(i + 1)
+                    val w = a.w + (if (b != null) gap / 2f + b.w else 0f)
+                    val x0 = (rowW - w) / 2f
+                    tops[i] = y; lefts[i] = x0
+                    if (b != null) { tops[i + 1] = y; lefts[i + 1] = x0 + a.w + gap / 2f }
+                    y += max(a.h, b?.h ?: 0f) + gap
+                    i += 2
+                }
+                maxW = rowW
+                totalH = y
+            }
+            2 -> {
+                var x = gap
+                for (i in 0 until n) {
+                    lefts[i] = x
+                    tops[i] = gap + (maxPageH - nb.pages[i].h) / 2f
+                    x += nb.pages[i].w + gap
+                }
+                maxW = x
+                totalH = maxPageH + gap * 2
+            }
+            else -> {
+                var y = gap
+                for (i in 0 until n) {
+                    tops[i] = y
+                    lefts[i] = (maxPageW - nb.pages[i].w) / 2f
+                    y += nb.pages[i].h + gap
+                }
+                maxW = maxPageW
+                totalH = y
+            }
         }
-        totalH = y
         if (width > 0) clamp()
         invalidate()
     }
 
-    private fun left(i: Int): Float = (maxW - nb.pages[i].w) / 2f
+    private fun left(i: Int): Float = lefts[i]
+
+    fun setViewMode(m: Int) {
+        val cp = currentPage()
+        nb.viewMode = m
+        nb.modified = true
+        relayout()
+        fitWidthAt(cp)
+    }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
         if (!fitted && w > 0) {
             fitted = true
-            fitWidth()
+            fitWidthAt(nb.lastPage.coerceIn(0, max(0, nb.pages.size - 1)))
         } else {
             clamp()
         }
         reportPage()
     }
 
-    fun fitWidth() {
+    fun fitWidth() = fitWidthAt(currentPage())
+
+    private fun fitWidthAt(cp: Int) {
         if (width == 0) return
-        val cp = currentPage()
-        scale = (width * 0.94f / maxW).coerceIn(0.2f, 8f)
+        scale = (width * 0.94f / (if (nb.viewMode == 1) maxW else maxPageW)).coerceIn(0.2f, 8f)
         scrollToPage(cp)
     }
 
@@ -180,16 +241,20 @@ class NoteCanvas(
         if (width == 0 || nb.pages.isEmpty()) return
         val cp = currentPage()
         val p = nb.pages[cp]
-        scale = min(width * 0.94f / maxW, height * 0.94f / p.h).coerceIn(0.2f, 8f)
+        val w = if (nb.viewMode == 1) maxW else p.w
+        scale = min(width * 0.94f / w, height * 0.94f / p.h).coerceIn(0.2f, 8f)
+        scrollToPage(cp)
         ty = -(tops[cp] * scale) + (height - p.h * scale) / 2f
         clamp()
         invalidate()
-        reportPage()
     }
 
     fun scrollToPage(i: Int) {
         if (i !in nb.pages.indices) return
+        val p = nb.pages[i]
         ty = -(tops[i] - gap / 2f) * scale
+        val cx = if (nb.viewMode == 1) maxW / 2f else lefts[i] + p.w / 2f
+        tx = width / 2f - cx * scale
         clamp()
         invalidate()
         reportPage()
@@ -230,17 +295,28 @@ class NoteCanvas(
         invalidate()
     }
 
+    /** La hoja más cercana al centro de la pantalla (sirve para todos los modos de vista). */
     fun currentPage(): Int {
         if (nb.pages.isEmpty()) return 0
+        val wx = (width / 2f - tx) / scale
         val wy = (height / 2f - ty) / scale
-        for (i in nb.pages.indices) if (wy < tops[i] + nb.pages[i].h + gap / 2f) return i
-        return nb.pages.size - 1
+        var best = 0
+        var bd = Float.MAX_VALUE
+        for (i in nb.pages.indices) {
+            val p = nb.pages[i]
+            val dx = max(0f, max(lefts[i] - wx, wx - (lefts[i] + p.w)))
+            val dy = max(0f, max(tops[i] - wy, wy - (tops[i] + p.h)))
+            val d = dx * dx + dy * dy
+            if (d < bd) { bd = d; best = i }
+        }
+        return best
     }
 
     private fun reportPage() {
         val c = currentPage()
         if (c != lastReportedPage) {
             lastReportedPage = c
+            if (nb.lastPage != c) { nb.lastPage = c; nb.modified = true }
             host.pageChanged(c)
         }
     }
@@ -336,24 +412,55 @@ class NoteCanvas(
 
     // ---------- Dibujo ----------
 
-    private fun ensureNode(page: Page, ids: Set<String>?, xf: Matrix?): RenderNode {
+    /** Graba la hoja una vez; solo se vuelve a grabar cuando cambia (no en cada cuadro). */
+    private fun ensureNode(page: Page, hide: Set<String>?): RenderNode {
         var node = page.node
         if (node == null) {
             node = RenderNode("page")
             page.node = node
             page.dirty = true
         }
-        if (page.dirty || xf != null) {
+        if (page.dirty) {
             node.setPosition(0, 0, ceil(page.w).toInt(), ceil(page.h).toInt())
             val rc = node.beginRecording()
             try {
-                Render.drawPage(rc, page, ids, xf)
+                Render.drawPage(rc, page, hide = hide)
             } finally {
                 node.endRecording()
             }
-            page.dirty = xf != null
+            page.dirty = false
         }
         return node
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        PdfPages.listener = { f, idx ->
+            for (p in nb.pages) if (p.pdf == f && p.pdfPage == idx) p.dirty = true
+            invalidate()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        PdfPages.listener = null
+        super.onDetachedFromWindow()
+    }
+
+    /** Lo que se arrastra se dibuja aparte con la matriz en curso; la hoja grabada no se toca. */
+    private fun drawDragged(c: Canvas, page: Page) {
+        val m = pending ?: return
+        val hide = dragHide ?: return
+        val dark = page.isDark()
+        var nodes: HashMap<String, NodeItem>? = null
+        for (it in page.items) {
+            if (it.id !in hide) continue
+            if (it is LinkItem) {
+                val nm = nodes ?: HashMap<String, NodeItem>().also { mm -> for (x in page.items) if (x is NodeItem) mm[x.id] = x; nodes = mm }
+                Render.drawLink(c, it, nm, sel, m)
+            } else {
+                c.save(); c.concat(m); Render.drawItem(c, it, dark); c.restore()
+            }
+        }
     }
 
     override fun onDraw(c: Canvas) {
@@ -364,22 +471,32 @@ class NoteCanvas(
         c.save()
         c.translate(tx, ty)
         c.scale(scale, scale)
-        val viewTop = -ty / scale
-        val viewBottom = (height - ty) / scale
+        // Zona visible en coordenadas de hoja (con giro se usa el círculo que la contiene).
+        val cxw = (width / 2f - tx) / scale
+        val cyw = (height / 2f - ty) / scale
+        val hx = (if (viewRot != 0f) hypot(width.toFloat(), height.toFloat()) else width.toFloat()) / 2f / scale
+        val hy = (if (viewRot != 0f) hypot(width.toFloat(), height.toFloat()) else height.toFloat()) / 2f / scale
         for (i in nb.pages.indices) {
             val page = nb.pages[i]
             val top = tops[i]
-            if (top + page.h < viewTop || top > viewBottom) continue
-            c.save()
-            c.translate(left(i), top)
-            c.drawRect(1.5f, 2.5f, page.w + 1.5f, page.h + 2.5f, shadowPaint)
-            val xf = if (i == selPage) pending else null
-            val ids: Set<String>? = if (xf != null) sel else null
-            if (c.isHardwareAccelerated) {
-                c.drawRenderNode(ensureNode(page, ids, xf))
-            } else {
-                Render.drawPage(c, page, ids, xf)
+            val l = left(i)
+            val visible = top + page.h >= cyw - hy && top <= cyw + hy && l + page.w >= cxw - hx && l <= cxw + hx
+            if (!visible) {
+                // Libera la memoria de hojas lejanas (sobre todo PDFs); se regraban al volver.
+                val near = top + page.h >= cyw - hy * 3 && top <= cyw + hy * 3 && l + page.w >= cxw - hx * 3 && l <= cxw + hx * 3
+                if (!near && page.node != null) { page.node?.discardDisplayList(); page.node = null }
+                continue
             }
+            c.save()
+            c.translate(l, top)
+            c.drawRect(1.5f, 2.5f, page.w + 1.5f, page.h + 2.5f, shadowPaint)
+            val hide = if (i == selPage) dragHide else null
+            if (c.isHardwareAccelerated) {
+                c.drawRenderNode(ensureNode(page, hide))
+            } else {
+                Render.drawPage(c, page, hide = hide)
+            }
+            if (hide != null) drawDragged(c, page)
             if (i == actPage && actTool != null) drawLive(c, page)
             if (i == selPage && sel.isNotEmpty()) drawSelection(c)
             c.restore()
@@ -400,8 +517,11 @@ class NoteCanvas(
         when (actTool) {
             Tool.PEN, Tool.HIGHLIGHTER -> {
                 val sh = liveShape
+                val brush = if (actTool == Tool.HIGHLIGHTER) Brush.RESALTADOR else ts.brush
                 if (sh != null) {
                     Render.drawItem(c, sh, dark)
+                } else if (live.size >= 3 && brush != Brush.NEON && brush != Brush.CUSTOM) {
+                    drawLiveChunks(c, brush, dark)
                 } else if (live.size >= 3) {
                     val hl = actTool == Tool.HIGHLIGHTER
                     val s = StrokeItem(
@@ -448,6 +568,45 @@ class NoteCanvas(
             }
             else -> {}
         }
+    }
+
+    /**
+     * Trazo en curso por trozos: los trozos terminados no cambian, así la GPU no rehace todo el trazo
+     * en cada cuadro. Se pinta opaco dentro de una capa y la opacidad se aplica una sola vez.
+     */
+    private fun drawLiveChunks(c: Canvas, brush: Brush, dark: Boolean) {
+        val n = live.size / 3
+        val hl = brush == Brush.RESALTADOR
+        val sz = if (hl) ts.hlSize else ts.penSize
+        if (snapped || liveBuilt > n) resetLive()
+        val seed = liveId.hashCode().toLong()
+        while (liveBuilt < n) {
+            if (liveChunks.isEmpty() || liveInChunk >= 24) { liveChunks.add(Path().apply { fillType = Path.FillType.WINDING }); liveInChunk = 0 }
+            Brushes.addLivePiece(liveChunks[liveChunks.size - 1], brush, sz, live.data, liveBuilt, seed)
+            val x = live.data[liveBuilt * 3]
+            val y = live.data[liveBuilt * 3 + 1]
+            val m = sz * 2.5f + 2f
+            liveBox.union(x - m, y - m, x + m, y + m)
+            liveBuilt++
+            liveInChunk++
+        }
+        val color = if (hl) ts.hlColor else penColor()
+        val layer = Paint()
+        layer.alpha = (Color.alpha(color) * Brushes.alphaFactor(brush)).toInt().coerceIn(1, 255)
+        if (hl && !dark) layer.blendMode = android.graphics.BlendMode.MULTIPLY
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        fill.color = color or -0x1000000
+        if (brush == Brush.LAPIZ) fill.shader = Brushes.pencilShader(color)
+        c.saveLayer(liveBox, layer)
+        for (p in liveChunks) c.drawPath(p, fill)
+        c.restore()
+    }
+
+    private fun resetLive() {
+        liveChunks.clear()
+        liveBuilt = 0
+        liveInChunk = 0
+        liveBox.setEmpty()
     }
 
     private fun drawSelection(c: Canvas) {
@@ -833,6 +992,10 @@ class NoteCanvas(
                     startX = lx
                     startY = ly
                     pending = Matrix()
+                    val hide = HashSet<String>(sel)
+                    for (it in nb.pages[selPage].items) if (it is LinkItem && (it.from in sel || it.to in sel)) hide.add(it.id)
+                    dragHide = hide
+                    nb.pages[selPage].dirty = true
                     return
                 }
             }
@@ -857,6 +1020,7 @@ class NoteCanvas(
         when (tool) {
             Tool.PEN, Tool.HIGHLIGHTER -> {
                 live.clear()
+                resetLive()
                 liveShape = null
                 snapped = false
                 liveId = newId()
@@ -933,7 +1097,7 @@ class NoteCanvas(
                 smY += (ly - smY) * (1f - smoothNow)
                 rawX = lx; rawY = ly; rawP = p
                 val n = live.size
-                val minD = if (tool == Tool.PEN && ts.brush == Brush.AEROGRAFO) ts.penSize * 0.3f else 0.8f / scale
+                val minD = if (tool == Tool.PEN && ts.brush == Brush.AEROGRAFO) ts.penSize * 0.3f else max(0.8f / scale, 0.35f)
                 if (hypot(smX - live.data[n - 3], smY - live.data[n - 2]) >= minD) live.add3(smX, smY, p)
             }
             Tool.ERASER -> {
@@ -1028,6 +1192,8 @@ class NoteCanvas(
         actTool = null
         actPage = -1
         live.clear()
+        resetLive()
+        dragHide = null
         liveShape = null
         liveTape = null
         mapFrom = null
@@ -1058,6 +1224,7 @@ class NoteCanvas(
             edit(pi) { it.items.add(stamp(it, st)) }
         }
         live.clear()
+        resetLive()
         liveShape = null
         snapped = false
     }
@@ -1209,10 +1376,10 @@ class NoteCanvas(
             }
         }
         pending = m
-        nb.pages[selPage].dirty = true
     }
 
     private fun commitDrag() {
+        dragHide = null
         val m = pending ?: return
         pending = null
         if (selPage < 0) return

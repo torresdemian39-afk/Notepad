@@ -55,3 +55,11 @@ Un enlace directo a una imagen PNG/JPG también sirve (lo oscuro u opaco se vuel
 }
 ```
 `stamp` puede ser una URL, una ruta relativa al JSON o `data:image/png;base64,...`.
+
+## Novedades 2.1 (rendimiento + PDF)
+- Trazos más ligeros para la GPU (contorno en vez de un círculo por punto): fluido con zoom y muchos trazos.
+- El trazo en curso se dibuja por trozos; mover objetos ya no vuelve a dibujar toda la hoja en cada cuadro.
+- Las cintas guardan su dibujo ya calculado; las hojas lejanas liberan memoria.
+- Autoguardado en segundo plano (ya no traba el dibujo cada 30 s).
+- Abrir PDF desde la biblioteca: cada página es una hoja donde puedes subrayar con el resaltador, escribir y pegar notas.
+- Vista: cascada, libro (dos hojas) u horizontal. La libreta abre donde te quedaste.

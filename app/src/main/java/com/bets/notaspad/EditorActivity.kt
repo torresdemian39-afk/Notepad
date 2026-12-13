@@ -75,7 +75,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
 
     private val autosave = object : Runnable {
         override fun run() {
-            if (nb.modified) save()
+            if (nb.modified) { Store.saveAsync(nb); nb.modified = false }
             handler.postDelayed(this, 30000)
         }
     }
@@ -177,6 +177,7 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         actions.addView(iconButton(this, Icon.PAGE_MENU, "Opciones de hoja (tamaño, tipo, color)") { pageMenu(cv.currentPage()) })
         actions.addView(iconButton(this, Icon.PAGES, "Ver todas las hojas") { showPages() })
         actions.addView(Ui.sep(this))
+        actions.addView(chip("Vista ▾") { viewMenu() })
         actions.addView(chip("Insertar ▾") { insertMenu() })
         actions.addView(chip("Capas") { layersDialog(cv.currentPage()) })
         actions.addView(iconButton(this, Icon.IMAGE, "Insertar imagen") { pickImage() })
@@ -467,6 +468,18 @@ class EditorActivity : Activity(), NoteCanvas.Host {
         Color.rgb(255, 238, 120), Color.rgb(255, 190, 210), Color.rgb(170, 225, 255), Color.rgb(185, 240, 170),
         Color.rgb(255, 205, 150), Color.rgb(215, 195, 255), Color.WHITE
     )
+
+    private fun viewMenu() {
+        val opts = arrayOf("Cascada (una debajo de otra)", "Libro (dos hojas lado a lado)", "Horizontal (deslizar de lado)", "Ajustar al ancho", "Ver hoja completa")
+        AlertDialog.Builder(this).setTitle("Vista").setSingleChoiceItems(opts, nb.viewMode) { d, w ->
+            when (w) {
+                0, 1, 2 -> cv.setViewMode(w)
+                3 -> cv.fitWidth()
+                4 -> cv.fitPage()
+            }
+            d.dismiss()
+        }.show()
+    }
 
     private fun insertMenu() {
         val opts = arrayOf("Imagen", "Tabla…", "Nota adhesiva", "Mapa conceptual (plantilla)", "Idea suelta (mapa)", "Cinta decorativa", "Forma")

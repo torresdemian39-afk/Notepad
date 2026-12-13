@@ -636,8 +636,14 @@ class Page(
         return l.visible && !l.locked
     }
 
-    val w: Float get() = if (landscape) size.h else size.w
-    val h: Float get() = if (landscape) size.w else size.h
+    /** Tamaño propio (hojas de PDF); 0 = usar el tamaño de papel. */
+    var cw = 0f
+    var ch = 0f
+    /** Archivo PDF de fondo y su número de página (vacío = sin PDF). */
+    var pdf = ""
+    var pdfPage = -1
+    val w: Float get() = if (cw > 0f) cw else if (landscape) size.h else size.w
+    val h: Float get() = if (ch > 0f) ch else if (landscape) size.w else size.h
     var node: RenderNode? = null
     var dirty = true
 
@@ -651,6 +657,7 @@ class Page(
             if (n is LinkItem) n.copy(from = idMap[n.from] ?: n.from, to = idMap[n.to] ?: n.to) else n
         }
         return Page(newId(), size, landscape, template, paper, ArrayList(copied), ArrayList(layers.map { it.copyLayer() }), activeLayer)
+            .also { it.cw = cw; it.ch = ch; it.pdf = pdf; it.pdfPage = pdfPage }
     }
 
     fun toJson(): JSONObject {
@@ -663,6 +670,8 @@ class Page(
         for (l in layers) la.put(l.toJson())
         o.put("layers", la)
         o.put("al", activeLayer)
+        if (cw > 0f) { o.put("cw", cw.toDouble()); o.put("ch", ch.toDouble()) }
+        if (pdf.isNotEmpty()) { o.put("pdf", pdf); o.put("pp", pdfPage) }
         return o
     }
 
@@ -681,6 +690,10 @@ class Page(
                 for (i in 0 until la.length()) p.layers.add(Layer.fromJson(la.getJSONObject(i)))
             }
             p.activeLayer = o.optString("al", p.layers[0].id)
+            p.cw = o.optDouble("cw", 0.0).toFloat()
+            p.ch = o.optDouble("ch", 0.0).toFloat()
+            p.pdf = o.optString("pdf", "")
+            p.pdfPage = o.optInt("pp", -1)
             val arr = o.optJSONArray("items")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
@@ -703,12 +716,27 @@ class Notebook(
     var coverStyle: String = "pagina",
     var coverImage: String = ""
 ) {
+    /** Hoja donde te quedaste y modo de vista (0 cascada, 1 libro, 2 horizontal). */
+    var lastPage = 0
+    var viewMode = 0
     @Volatile var modified = false
+
+    /** Copia superficial para guardar en segundo plano (los objetos son inmutables). */
+    fun snapshot(): Notebook {
+        val n = Notebook(id, title, cover, created, updated, ArrayList(pages.map { p ->
+            Page(p.id, p.size, p.landscape, p.template, p.paper, ArrayList(p.items), ArrayList(p.layers.map { it.copyLayer() }), p.activeLayer)
+                .also { it.cw = p.cw; it.ch = p.ch; it.pdf = p.pdf; it.pdfPage = p.pdfPage }
+        }), coverStyle, coverImage)
+        n.lastPage = lastPage
+        n.viewMode = viewMode
+        return n
+    }
 
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("id", id); o.put("title", title); o.put("cover", cover); o.put("created", created); o.put("updated", updated)
         o.put("cs", coverStyle); o.put("ci", coverImage)
+        o.put("lp", lastPage); o.put("vm", viewMode)
         val arr = JSONArray()
         for (p in pages) arr.put(p.toJson())
         o.put("pages", arr)
@@ -726,6 +754,8 @@ class Notebook(
             )
             nb.coverStyle = o.optString("cs", "pagina")
             nb.coverImage = o.optString("ci", "")
+            nb.lastPage = o.optInt("lp", 0)
+            nb.viewMode = o.optInt("vm", 0)
             val arr = o.optJSONArray("pages")
             if (arr != null) for (i in 0 until arr.length()) nb.pages.add(Page.fromJson(arr.getJSONObject(i)))
             if (nb.pages.isEmpty()) nb.pages.add(Page())

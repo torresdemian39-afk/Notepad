@@ -23,7 +23,10 @@ object Store {
     lateinit var nbDir: File
     lateinit var imgDir: File
     lateinit var fontDir: File
+    lateinit var pdfDir: File
     private var ready = false
+    // Un solo hilo de escritura: los guardados nunca se pisan entre sí.
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private val cache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -37,6 +40,7 @@ object Store {
         nbDir = File(base, "notebooks").apply { mkdirs() }
         imgDir = File(base, "images").apply { mkdirs() }
         fontDir = File(base, "fonts").apply { mkdirs() }
+        pdfDir = File(base, "pdfs").apply { mkdirs() }
         ready = true
     }
 
@@ -58,19 +62,31 @@ object Store {
         null
     }
 
+    private fun writeFiles(snap: Notebook) {
+        val tmp = File(nbDir, "${snap.id}.tmp")
+        tmp.writeText(snap.toJson().toString())
+        tmp.renameTo(File(nbDir, "${snap.id}.json"))
+        writeMeta(snap)
+    }
+
+    /** Guardado completo con miniatura; espera a que termine (al salir de la libreta). */
     fun save(nb: Notebook) {
         nb.updated = System.currentTimeMillis()
-        val json = nb.toJson().toString()
-        val tmp = File(nbDir, "${nb.id}.tmp")
-        tmp.writeText(json)
-        tmp.renameTo(File(nbDir, "${nb.id}.json"))
-        writeMeta(nb)
+        val snap = nb.snapshot()
         try {
             val bmp = Exporter.thumbnail(nb.pages[0], 360)
             FileOutputStream(thumb(nb.id)).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
             bmp.recycle()
         } catch (e: Exception) {
         }
+        writer.submit(Runnable { writeFiles(snap) }).get()
+    }
+
+    /** Autoguardado: copia rápida aquí y el JSON se escribe en segundo plano para no trabar el trazo. */
+    fun saveAsync(nb: Notebook) {
+        nb.updated = System.currentTimeMillis()
+        val snap = nb.snapshot()
+        writer.execute { try { writeFiles(snap) } catch (e: Exception) {} }
     }
 
     fun writeMeta(nb: Notebook) {
@@ -83,6 +99,7 @@ object Store {
 
     fun thumb(id: String): File = File(nbDir, "$id.png")
 
+    // shortcut: no borra el PDF de la libreta (las copias duplicadas lo comparten), limpiar huérfanos si ocupa mucho espacio.
     fun delete(id: String) {
         File(nbDir, "$id.json").delete()
         File(nbDir, "$id.meta").delete()
@@ -115,7 +132,7 @@ object Exporter {
         val bmp = Bitmap.createBitmap(widthPx, max(1, (page.h * s).roundToInt()), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.scale(s, s)
-        Render.drawPage(c, page)
+        Render.drawPage(c, page, sync = true)
         return bmp
     }
 
@@ -125,7 +142,7 @@ object Exporter {
             nb.pages.forEachIndexed { i, p ->
                 val info = PdfDocument.PageInfo.Builder(p.w.roundToInt(), p.h.roundToInt(), i + 1).create()
                 val pg = doc.startPage(info)
-                Render.drawPage(pg.canvas, p)
+                Render.drawPage(pg.canvas, p, sync = true)
                 doc.finishPage(pg)
             }
             doc.writeTo(out)
@@ -139,7 +156,7 @@ object Exporter {
         bmp.eraseColor(Color.WHITE)
         val c = Canvas(bmp)
         c.scale(scale, scale)
-        Render.drawPage(c, page)
+        Render.drawPage(c, page, sync = true)
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         bmp.recycle()
     }
@@ -152,6 +169,13 @@ object Exporter {
             val files = LinkedHashSet<String>()
             for (p in nb.pages) for (it in p.items) if (it is ImageItem) { files.add(it.file); files.add(it.orig) }
             if (nb.coverImage.isNotEmpty()) files.add(nb.coverImage)
+            for (pdf in nb.pages.map { it.pdf }.filter { it.isNotEmpty() }.toSet()) {
+                val f = File(Store.pdfDir, pdf)
+                if (!f.exists()) continue
+                z.putNextEntry(ZipEntry("pdfs/$pdf"))
+                f.inputStream().use { it.copyTo(z) }
+                z.closeEntry()
+            }
             val brushes = LinkedHashSet<String>()
             for (p in nb.pages) for (it in p.items) if (it is StrokeItem) { val cb = it.custom; if (cb != null && !cb.startsWith("builtin:")) brushes.add(cb) }
             for (b in brushes) for (f in BrushLib.files(b)) {
@@ -177,6 +201,9 @@ object Exporter {
                 val name = e.name
                 if (name == "notebook.json") {
                     json = z.readBytes().toString(Charsets.UTF_8)
+                } else if (name.startsWith("pdfs/") && !e.isDirectory) {
+                    val f = File(Store.pdfDir, File(name).name)
+                    FileOutputStream(f).use { z.copyTo(it) }
                 } else if (name.startsWith("brushes/") && !e.isDirectory) {
                     val f = File(BrushLib.dir, File(name).name)
                     FileOutputStream(f).use { z.copyTo(it) }
@@ -413,5 +440,23 @@ object ImageLoad {
         } catch (e: Exception) {
             return null
         }
+    }
+}
+
+
+object PdfImport {
+    /** Copia el PDF a la app y crea una libreta con una hoja por página. Lanza excepción si no se puede abrir. */
+    fun create(ctx: Context, uri: android.net.Uri, title: String): Notebook {
+        val name = newId() + ".pdf"
+        val f = File(Store.pdfDir, name)
+        ctx.contentResolver.openInputStream(uri)?.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } } ?: throw IllegalStateException("No se pudo leer")
+        val sizes = try { PdfPages.pageSizes(name) } catch (e: Exception) { f.delete(); throw e }
+        if (sizes.isEmpty()) { f.delete(); throw IllegalStateException("PDF vacío") }
+        val nb = Notebook(title = title, cover = COVER_COLORS[5], coverStyle = "pagina")
+        sizes.forEachIndexed { i, (w, h) ->
+            nb.pages.add(Page(template = Template.BLANCO).also { it.cw = w; it.ch = h; it.pdf = name; it.pdfPage = i })
+        }
+        Store.save(nb)
+        return nb
     }
 }
